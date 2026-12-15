@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+build/
+dist/
+*.exe
+# Nunca subir configuraciones ni vídeo: pueden contener contraseñas o imágenes privadas.
+config*.json
+*.mkv
+*.jpg

@@ -1,0 +1,4 @@
+PySide6-Essentials>=6.7
+av>=14
+numpy>=1.26
+keyring>=25

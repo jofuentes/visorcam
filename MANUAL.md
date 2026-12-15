@@ -10,9 +10,9 @@
 | macOS | 14 (Sonoma), Intel o Apple Silicon | Python 3.12 o superior |
 
 > **Estado:** probado en Windows 11 y en Linux (Cutefish 1.0, basado en Debian 13, con
-> Python 3.13, en Wayland y X11). La prueba en Linux se hizo con el NVR simulado de 16 canales,
-> aún no con cámaras reales. En macOS se comprobó que las dependencias existen, pero el
-> programa aún no se ha ejecutado allí. Pruébalo en un equipo antes de desplegarlo en varios.
+> Python 3.13, en Wayland y X11), con el NVR simulado de 16 canales y con un NVR real. En macOS
+> se comprobó que las dependencias existen, pero el programa aún no se ha ejecutado allí.
+> Pruébalo en un equipo antes de desplegarlo en varios.
 
 El equipo debe llegar al puerto RTSP (normalmente TCP 554) de cada cámara o NVR.
 

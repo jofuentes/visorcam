@@ -190,21 +190,25 @@ class _Hilo(threading.Thread):
                 raise Fallo("auth", "Usuario o contraseña rechazados")
             if a.fallo_red and time.monotonic() - a.fallo_red[0] < 3:
                 raise Fallo("red", a.fallo_red[1])
-            try:
-                cont = abrir(url, f.transporte, f.gpu, self.inmediato)
-            except Exception as e:
-                fallo = clasificar(e)
-                if fallo.tipo == "auth":
-                    a.rechazado = True
-                elif fallo.tipo == "red":
-                    a.fallo_red = (time.monotonic(), str(fallo))
-                elif isinstance(e, av.error.HTTPNotFoundError):
-                    a.verificado = True  # respondió 404: ya pasó el 401
-                raise fallo from None
-            a.verificado = True
-            return cont
+            # Otro stream pudo validar el acceso mientras este esperaba su turno.
+            if not a.verificado:
+                try:
+                    cont = abrir(url, f.transporte, f.gpu, self.inmediato)
+                except Exception as e:
+                    fallo = clasificar(e)
+                    if fallo.tipo == "auth":
+                        a.rechazado = True
+                    elif fallo.tipo == "red":
+                        a.fallo_red = (time.monotonic(), str(fallo))
+                    elif isinstance(e, av.error.HTTPNotFoundError):
+                        a.verificado = True  # respondió 404: ya pasó el 401
+                    raise fallo from None
+                a.verificado = True
+                return cont
         finally:
             a.turno.release()
+        # Ya sin el turno: el resto del mosaico abre a la vez, no en fila.
+        return abrir(url, f.transporte, f.gpu, self.inmediato)
 
     def _procesar(self, cont):
         raise NotImplementedError

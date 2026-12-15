@@ -1,3 +1,4 @@
+import threading
 import time
 
 import av
@@ -84,6 +85,36 @@ def test_mala_clave_solo_un_intento_por_dispositivo(servidor):
     fs = [ver(disp(s).url(c, False, "mala"), a) for c in range(1, 10)]
     assert esperar(lambda: all(f.estado == RECHAZADO for f in fs))
     assert s.rechazos == 1
+
+
+def test_verificado_el_acceso_el_resto_abre_en_paralelo(monkeypatch):
+    primera = threading.Event()
+    juntos = threading.Barrier(4, timeout=5)
+    resultados = []
+
+    def abrir_falso(*_a):
+        if not primera.is_set():
+            time.sleep(0.5)  # los demás ya esperan el turno
+            primera.set()
+        else:
+            juntos.wait()  # solo se supera si los cuatro abren a la vez
+
+    monkeypatch.setattr(motor, "abrir", abrir_falso)
+    a = Acceso()
+
+    def conectar():
+        try:
+            Flujo(Fuente(["rtsp://x"]), a)._conectar()
+            resultados.append("bien")
+        except Exception as e:
+            resultados.append(repr(e))
+
+    hilos = [threading.Thread(target=conectar) for _ in range(5)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join(10)
+    assert resultados == ["bien"] * 5
 
 
 def test_sin_substream_usa_principal(servidor):

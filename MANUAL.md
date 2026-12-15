@@ -9,9 +9,10 @@
 | Linux | Ubuntu 24.04, Debian 13 o equivalente, de 64 bits y con escritorio | Python 3.12 o superior |
 | macOS | 14 (Sonoma), Intel o Apple Silicon | Python 3.12 o superior |
 
-> **Estado:** probado en Windows 11. En Linux y macOS se comprobó que las dependencias
-> existen para esas versiones, pero el programa aún no se ha ejecutado allí. Pruébalo en un
-> equipo antes de desplegarlo en varios.
+> **Estado:** probado en Windows 11 y en Linux (Cutefish 1.0, basado en Debian 13, con
+> Python 3.13, en Wayland y X11). La prueba en Linux se hizo con el NVR simulado de 16 canales,
+> aún no con cámaras reales. En macOS se comprobó que las dependencias existen, pero el
+> programa aún no se ha ejecutado allí. Pruébalo en un equipo antes de desplegarlo en varios.
 
 El equipo debe llegar al puerto RTSP (normalmente TCP 554) de cada cámara o NVR.
 
@@ -65,7 +66,7 @@ Deja la carpeta en un lugar fijo, por ejemplo `~/visorcam`. El ZIP crea una carp
    sudo dnf install python3 xcb-util-cursor mesa-libEGL mesa-libGL
    ```
 
-2. Abre VisorCam. La primera vez descarga las dependencias:
+2. Abre VisorCam. La primera vez descarga las dependencias, que ocupan unos 500 MB en disco:
 
    ```sh
    cd ~/visorcam
@@ -91,6 +92,9 @@ Deja la carpeta en un lugar fijo, por ejemplo `~/visorcam`. El ZIP crea una carp
 ninguno, avisa y las guarda sin cifrar en `~/.config/VisorCam/config.json`, legible solo por tu
 usuario. En escritorios ligeros puedes añadirlo con `sudo apt install gnome-keyring` y volver a
 iniciar sesión.
+
+**GPU.** La opción **Decodificar en la GPU al ampliar** no tiene efecto en Linux: la versión de
+PyAV que se instala con `pip` no incluye VA-API, así que el vídeo se decodifica en la CPU.
 
 ## macOS
 
@@ -165,6 +169,7 @@ cambiado en **Opciones**.
 | «El dispositivo rechazó el stream» | Suele ser el máximo de conexiones del NVR: cierra otros visores |
 | La imagen se corta o salta | Baja los fps o el bitrate del substream, o usa cable en vez de Wi-Fi |
 | Linux: `could not load the Qt platform plugin "xcb"` | Falta `libxcb-cursor0` (`xcb-util-cursor` en Fedora) |
+| Linux: `Failed to register with host portal` en la terminal | Es un aviso inofensivo: VisorCam funciona igual |
 | `No matching distribution found for av` | Python o el sistema son anteriores a los mínimos de la tabla inicial |
 | Linux: `ensurepip is not available` | Instala `python3-venv`, borra la carpeta `.venv` y repite |
 | macOS: ninguna cámara responde, pero el ping funciona | Activa el permiso de **Red local** (paso 3 de macOS) |

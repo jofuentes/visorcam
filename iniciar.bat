@@ -4,11 +4,11 @@ setlocal
 cd /d "%~dp0"
 if exist ".venv\listo" goto abrir
 set "PY="
-py -3 --version >nul 2>&1 && set "PY=py -3"
-if not defined PY python --version >nul 2>&1 && set "PY=python"
+py -3 -c "import sys; sys.exit(sys.version_info[:2] < (3, 12))" >nul 2>&1 && set "PY=py -3"
+if not defined PY python -c "import sys; sys.exit(sys.version_info[:2] < (3, 12))" >nul 2>&1 && set "PY=python"
 if not defined PY if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" set PY="%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
 if not defined PY (
-  echo Falta Python 3.10 o superior: https://www.python.org/downloads/
+  echo Falta Python 3.12 o superior: https://www.python.org/downloads/
   pause
   exit /b 1
 )

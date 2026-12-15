@@ -5,19 +5,11 @@ Hecho con Python, Qt (PySide6) y FFmpeg (PyAV). No necesita VLC ni los SDK de lo
 
 ## Instalar y abrir
 
-**Windows, sin instalar nada:** descarga `VisorCam.exe` desde *Releases* y ábrelo. Tarda
-unos segundos en arrancar. No está firmado, así que SmartScreen puede avisar:
-**Más información › Ejecutar de todas formas**.
+- **Windows:** descarga `VisorCam.exe` desde
+  [Releases](https://github.com/jofuentes/visorcam/releases) y ábrelo. No necesita Python.
+- **Linux y macOS:** con Python 3.12 o superior, ejecuta `sh iniciar.sh`.
 
-Desde el código (Python 3.10 o superior):
-
-- **Windows:** doble clic en `iniciar.bat`.
-- **Linux / macOS:** `sh iniciar.sh`.
-
-La primera vez descarga las dependencias (unos 250 MB) en `.venv`. En Windows usa una
-ruta corta, por ejemplo `C:\VisorCam`: con rutas muy largas, la instalación falla.
-
-En Debian/Ubuntu puede hacer falta: `sudo apt install python3-venv libxcb-cursor0`.
+Pasos completos, requisitos y solución de problemas: **[MANUAL.md](MANUAL.md)**.
 
 ## Uso
 

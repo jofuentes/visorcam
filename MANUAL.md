@@ -1,0 +1,183 @@
+# Manual de instalación de VisorCam
+
+[Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [Primer uso](#primer-uso) ·
+[Actualizar](#actualizar) · [Desinstalar](#desinstalar) · [Problemas frecuentes](#problemas-frecuentes)
+
+| Sistema | Versión mínima | Qué se instala |
+|---|---|---|
+| Windows | 10 u 11 de 64 bits | Nada: se usa `VisorCam.exe` |
+| Linux | Ubuntu 24.04, Debian 13 o equivalente, de 64 bits y con escritorio | Python 3.12 o superior |
+| macOS | 14 (Sonoma), Intel o Apple Silicon | Python 3.12 o superior |
+
+> **Estado:** probado en Windows 11. En Linux y macOS se comprobó que las dependencias
+> existen para esas versiones, pero el programa aún no se ha ejecutado allí. Pruébalo en un
+> equipo antes de desplegarlo en varios.
+
+El equipo debe llegar al puerto RTSP (normalmente TCP 554) de cada cámara o NVR.
+
+## Obtener el código (Linux y macOS)
+
+El repositorio es privado: la cuenta de GitHub necesita acceso.
+
+- **Desde el navegador:** abre <https://github.com/jofuentes/visorcam>, pulsa
+  **Code › Download ZIP** y descomprímelo.
+- **Desde la terminal,** con [GitHub CLI](https://cli.github.com):
+
+  ```sh
+  gh auth login
+  gh repo clone jofuentes/visorcam
+  ```
+
+Deja la carpeta en un lugar fijo, por ejemplo `~/visorcam`. El ZIP crea una carpeta llamada
+`visorcam-main`: cámbiale el nombre a `visorcam` para seguir este manual tal cual.
+
+## Windows
+
+### Con el ejecutable (recomendado)
+
+1. Descarga `VisorCam.exe` desde
+   [Releases](https://github.com/jofuentes/visorcam/releases), en **Assets**.
+2. Guárdalo en una carpeta fija, por ejemplo `C:\VisorCam`.
+3. Ábrelo con doble clic. Tarda unos segundos en aparecer.
+4. Si sale «Windows protegió su PC», pulsa **Más información › Ejecutar de todas formas**.
+   Ocurre porque el programa no está firmado.
+
+### Desde el código
+
+1. Instala Python 3.12 o superior desde <https://www.python.org/downloads/>.
+2. Copia el proyecto a una ruta corta, como `C:\VisorCam`.
+3. Doble clic en `iniciar.bat`. La primera vez descarga unos 250 MB.
+
+## Linux
+
+1. Comprueba que `python3 --version` dé 3.12 o superior e instala los requisitos.
+
+   Ubuntu, Debian, Mint:
+
+   ```sh
+   sudo apt update
+   sudo apt install python3 python3-venv libxcb-cursor0 libegl1 libgl1
+   ```
+
+   Fedora:
+
+   ```sh
+   sudo dnf install python3 xcb-util-cursor mesa-libEGL mesa-libGL
+   ```
+
+2. Abre VisorCam. La primera vez descarga las dependencias:
+
+   ```sh
+   cd ~/visorcam
+   sh iniciar.sh
+   ```
+
+3. Opcional: añádelo al menú de aplicaciones. Ejecuta esto dentro de la carpeta del proyecto:
+
+   ```sh
+   mkdir -p ~/.local/share/applications
+   cat > ~/.local/share/applications/visorcam.desktop <<EOF
+   [Desktop Entry]
+   Type=Application
+   Name=VisorCam
+   Comment=Visor de cámaras RTSP
+   Exec=sh "$PWD/iniciar.sh"
+   Icon=$PWD/empaquetado/visorcam.png
+   Categories=AudioVideo;Video;
+   EOF
+   ```
+
+**Contraseñas.** VisorCam usa el almacén del escritorio (GNOME Keyring o KWallet). Si no hay
+ninguno, avisa y las guarda sin cifrar en `~/.config/VisorCam/config.json`, legible solo por tu
+usuario. En escritorios ligeros puedes añadirlo con `sudo apt install gnome-keyring` y volver a
+iniciar sesión.
+
+## macOS
+
+1. Instala Python 3.12 o superior desde <https://www.python.org/downloads/macos/>. El que
+   traen las herramientas de Apple suele ser más antiguo y no sirve.
+2. Abre **Terminal** y ejecuta:
+
+   ```sh
+   cd ~/visorcam
+   sh iniciar.sh
+   ```
+
+   La primera vez descarga las dependencias.
+3. Si macOS pide permiso para **buscar dispositivos en la red local**, acéptalo. Sin él no
+   se puede llegar a las cámaras. Se revisa en **Ajustes del Sistema › Privacidad y seguridad ›
+   Red local**, donde puede aparecer como Terminal o como Python.
+4. Si pide acceso al **Llavero**, elige **Permitir siempre**: ahí se guardan las contraseñas
+   de las cámaras.
+
+Para abrirlo con doble clic, crea un acceso en el escritorio desde la carpeta del proyecto:
+
+```sh
+printf '#!/bin/sh\nexec sh "%s/iniciar.sh"\n' "$PWD" > ~/Desktop/VisorCam.command
+chmod +x ~/Desktop/VisorCam.command
+```
+
+La ventana de Terminal que se abre debe quedarse abierta mientras uses VisorCam.
+
+## Primer uso
+
+1. Pulsa **Añadir** y elige la marca.
+2. Escribe la IP, el usuario, la contraseña y el número de canales (1 si es una cámara suelta).
+3. Pulsa **Probar conexión**. Si es correcta, **Guardar**.
+4. Doble clic en el dispositivo para ver todos sus canales, o arrastra cámaras al mosaico.
+
+El resto de funciones está en el [README](README.md#uso).
+
+La configuración no se comparte entre equipos: en cada uno hay que añadir los dispositivos.
+Para varios puestos, crea en el NVR un usuario que solo pueda ver. Ten en cuenta que cada
+puesto abre una conexión por cámara y los grabadores tienen un máximo.
+
+## Actualizar
+
+- **Windows con el ejecutable:** cierra VisorCam y reemplaza `VisorCam.exe`.
+- **Desde el código:** ejecuta `git pull` si lo clonaste, o reemplaza la carpeta con un ZIP
+  nuevo. Después borra la carpeta `.venv` para que se reinstalen las dependencias.
+
+Las cámaras, las vistas y las contraseñas se conservan.
+
+## Desinstalar
+
+Elimina antes los dispositivos dentro de VisorCam, para que también se borren sus contraseñas.
+Después borra el programa y la carpeta de configuración:
+
+| Sistema | Configuración |
+|---|---|
+| Windows | `%APPDATA%\VisorCam` |
+| Linux | `~/.config/VisorCam` |
+| macOS | `~/Library/Application Support/VisorCam` |
+
+Las capturas y grabaciones están en la carpeta `VisorCam` de tu usuario, salvo que la hayas
+cambiado en **Opciones**.
+
+## Problemas frecuentes
+
+| Síntoma | Solución |
+|---|---|
+| «Usuario o contraseña rechazados» | Corrige los datos en **Editar**. Si son correctos, el equipo puede tener tu IP bloqueada por intentos anteriores: espera unos 30 minutos o reinícialo |
+| «El dispositivo no responde» | Comprueba la IP, que estés en la misma red o VPN y que ningún firewall bloquee el puerto 554 |
+| «Conexión rechazada» | RTSP desactivado o en otro puerto: revisa la configuración de red de la cámara |
+| «El canal no existe» | Pusiste más canales de los que tiene el equipo |
+| «El dispositivo rechazó el stream» | Suele ser el máximo de conexiones del NVR: cierra otros visores |
+| La imagen se corta o salta | Baja los fps o el bitrate del substream, o usa cable en vez de Wi-Fi |
+| Linux: `could not load the Qt platform plugin "xcb"` | Falta `libxcb-cursor0` (`xcb-util-cursor` en Fedora) |
+| `No matching distribution found for av` | Python o el sistema son anteriores a los mínimos de la tabla inicial |
+| Linux: `ensurepip is not available` | Instala `python3-venv`, borra la carpeta `.venv` y repite |
+| macOS: ninguna cámara responde, pero el ping funciona | Activa el permiso de **Red local** (paso 3 de macOS) |
+| Windows: falla la instalación desde el código | La ruta es demasiado larga: mueve el proyecto a `C:\VisorCam` |
+
+Para pedir ayuda, genera un informe. No incluye contraseñas ni direcciones de cámaras:
+
+```sh
+# Linux y macOS, dentro de la carpeta del proyecto
+.venv/bin/python -m visorcam --diagnostico informe.txt
+```
+
+```powershell
+# Windows, en la carpeta del ejecutable
+.\VisorCam.exe --diagnostico informe.txt
+```

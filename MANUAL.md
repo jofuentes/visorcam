@@ -8,11 +8,11 @@
 | Windows | 10 u 11 de 64 bits | Nada: se usa `VisorCam.exe` |
 | Linux | Ubuntu 24.04, Debian 13 o equivalente, de 64 bits y con escritorio | Python 3.12 o superior |
 | macOS | 14 (Sonoma), Intel o Apple Silicon | Python 3.12 o superior |
+| macOS 13 | Solo Intel | Python 3.12, 3.13 o 3.14 (3.15 no sirve) |
 
-> **Estado:** probado en Windows 11 y en Linux (Cutefish 1.0, basado en Debian 13, con
-> Python 3.13, en Wayland y X11), con el NVR simulado de 16 canales y con un NVR real. En macOS
-> se comprobó que las dependencias existen, pero el programa aún no se ha ejecutado allí.
-> Pruébalo en un equipo antes de desplegarlo en varios.
+> **Estado:** probado con NVR reales en Windows 11, en Linux (Cutefish 1.0, basado en Debian 13,
+> con Python 3.13, en Wayland y X11) y en macOS 13.7 (Intel). En otras versiones de macOS solo se
+> comprobó que existen las dependencias. Pruébalo en un equipo antes de desplegarlo en varios.
 
 El equipo debe llegar al puerto RTSP (normalmente TCP 554) de cada cámara o NVR.
 
@@ -171,6 +171,7 @@ cambiado en **Opciones**.
 | Linux: `could not load the Qt platform plugin "xcb"` | Falta `libxcb-cursor0` (`xcb-util-cursor` en Fedora) |
 | Linux: `Failed to register with host portal` en la terminal | Es un aviso inofensivo: VisorCam funciona igual |
 | `No matching distribution found for av` | Python o el sistema son anteriores a los mínimos de la tabla inicial |
+| macOS 13: `No matching distribution found for PySide6-Essentials` | Python 3.15 es demasiado nuevo para ese sistema: instala Python 3.14 y repite |
 | Linux: `ensurepip is not available` | Instala `python3-venv`, borra la carpeta `.venv` y repite |
 | macOS: ninguna cámara responde, pero el ping funciona | Activa el permiso de **Red local** (paso 3 de macOS) |
 | Windows: falla la instalación desde el código | La ruta es demasiado larga: mueve el proyecto a `C:\VisorCam` |

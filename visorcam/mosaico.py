@@ -254,6 +254,8 @@ class Celda(QWidget):
         menu.addAction("Capturar imagen", self.capturar)
         menu.addAction("Detener grabación" if clave in n.grabadores else "Grabar",
                        lambda: n.alternar_grabacion(clave))
+        if n.tiene_grabaciones(clave):
+            menu.addAction("Ver grabaciones…", lambda: n.ver_grabaciones.emit(clave))
         sub = menu.addMenu("Calidad")
         for valor, texto in (("auto", "Automática"), ("principal", "Alta (stream principal)"),
                              ("secundaria", "Baja (substream)")):

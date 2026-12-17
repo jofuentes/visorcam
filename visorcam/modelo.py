@@ -8,6 +8,7 @@ import re
 import sys
 import uuid
 from dataclasses import asdict, dataclass, field, fields
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -22,6 +23,7 @@ class Dispositivo:
     marca: str = "hikvision"
     host: str = ""
     puerto: int = 554
+    puerto_web: int = 80  # para buscar grabaciones; 443 y 8443 usan HTTPS
     usuario: str = "admin"
     canales: int = 1
     transporte: str = "tcp"
@@ -38,18 +40,38 @@ class Dispositivo:
         return self.nombre if self.canales == 1 else f"{self.nombre} · Canal {canal}"
 
     def url(self, canal: int, principal: bool, clave: str) -> str:
-        cred = ""
-        if self.usuario:
-            cred = f"{quote(self.usuario, safe='')}:{quote(clave, safe='')}@"
+        cred = self._credenciales(clave)
         if self.marca == "generico":
             base = self.url_principal if principal else (self.url_secundaria or self.url_principal)
             p = urlsplit(base.strip())
             return urlunsplit((p.scheme, cred + p.netloc.rpartition("@")[2], p.path, p.query, ""))
-        host = f"[{self.host}]" if ":" in self.host else self.host
-        raiz = f"rtsp://{cred}{host}:{self.puerto}"
+        raiz = f"rtsp://{cred}{self._host_url()}:{self.puerto}"
         if self.marca == "dahua":
             return f"{raiz}/cam/realmonitor?channel={canal}&subtype={0 if principal else 1}"
         return f"{raiz}/Streaming/Channels/{canal}{'01' if principal else '02'}"
+
+    def url_grabacion(self, canal: int, clave: str, inicio: datetime, fin: datetime) -> str:
+        """Reproducción de lo grabado en el equipo, en la hora local del equipo."""
+        raiz = f"rtsp://{self._credenciales(clave)}{self._host_url()}:{self.puerto}"
+        if self.marca == "dahua":
+            f = "%Y_%m_%d_%H_%M_%S"
+            return (f"{raiz}/cam/playback?channel={canal}&subtype=0"
+                    f"&starttime={inicio:{f}}&endtime={fin:{f}}")
+        # Pese a la "Z", los NVR Hikvision suelen usar aquí su hora local.
+        f = "%Y%m%dT%H%M%SZ"
+        return f"{raiz}/Streaming/tracks/{canal}01?starttime={inicio:{f}}&endtime={fin:{f}}"
+
+    @property
+    def tiene_grabaciones(self) -> bool:
+        return self.marca in ("hikvision", "dahua")
+
+    def _credenciales(self, clave: str) -> str:
+        if not self.usuario:
+            return ""
+        return f"{quote(self.usuario, safe='')}:{quote(clave, safe='')}@"
+
+    def _host_url(self) -> str:
+        return f"[{self.host}]" if ":" in self.host else self.host
 
 
 def clave_camara(dispositivo_id: str, canal: int) -> str:

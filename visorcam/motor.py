@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import av
@@ -39,6 +40,8 @@ class Acceso:
         self.turno = threading.Lock()
         self.verificado = False
         self.rechazado = False
+        # El directo funciona, pero no se aceptó la búsqueda o la reproducción.
+        self.sin_grabaciones = False
         self.fallo_red: tuple[float, str] | None = None
 
 
@@ -246,13 +249,17 @@ class Flujo(_Hilo):
             frame = self._frame
             return None if frame is None else np.ascontiguousarray(frame.to_ndarray(format="rgb24"))
 
-    def _procesar(self, cont):
+    def _preparar(self, cont):
         video = cont.streams.video[0]
         ctx = video.codec_context
         ctx.thread_type = "AUTO" if self.fuente.hilos != 1 else "SLICE"
         ctx.thread_count = self.fuente.hilos
         sar = float(ctx.sample_aspect_ratio or 1)
         self.proporcion = ctx.width * sar / ctx.height if ctx.width and ctx.height else 0.0
+        return video, ctx
+
+    def _procesar(self, cont):
+        video, ctx = self._preparar(cont)
         errores, n, t0 = 0, 0, time.monotonic()
         for paquete in cont.demux(video):
             if paquete.size == 0:
@@ -368,8 +375,8 @@ def nombre_seguro(texto: str) -> str:
     return limpio[:80] or "camara"
 
 
-def ruta_libre(carpeta: Path, nombre: str, ext: str) -> Path:
-    base = f"{nombre}_{time.strftime('%Y-%m-%d_%H-%M-%S')}"
+def ruta_libre(carpeta: Path, nombre: str, ext: str, momento: datetime | None = None) -> Path:
+    base = f"{nombre}_{momento or datetime.now():%Y-%m-%d_%H-%M-%S}"
     ruta, n = carpeta / f"{base}.{ext}", 2
     while ruta.exists():
         ruta, n = carpeta / f"{base}_{n}.{ext}", n + 1

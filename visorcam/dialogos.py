@@ -57,6 +57,8 @@ class DialogoDispositivo(QDialog):
         self.nombre = QLineEdit(d.nombre, placeholderText="Ej.: NVR Almacén")
         self.host = QLineEdit(d.host, placeholderText="192.168.1.64")
         self.puerto = _numero(minimum=1, maximum=65535, value=d.puerto)
+        self.puerto_web = _numero(minimum=1, maximum=65535, value=d.puerto_web)
+        self.puerto_web.setToolTip("Para buscar grabaciones. Con 443 u 8443 se usa HTTPS")
         self.usuario = QLineEdit(d.usuario)
         self.campo_clave = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
         if disp and clave_actual:
@@ -73,7 +75,8 @@ class DialogoDispositivo(QDialog):
         self.form = QFormLayout()
         for texto, campo in (
             ("Marca", self.marca), ("Nombre", self.nombre), ("IP o dominio", self.host),
-            ("Puerto RTSP", self.puerto), ("URL principal", self.url1),
+            ("Puerto RTSP", self.puerto), ("Puerto web", self.puerto_web),
+            ("URL principal", self.url1),
             ("URL secundaria", self.url2), ("Usuario", self.usuario),
             ("Contraseña", self.campo_clave), ("Canales", self.canales),
             ("Transporte", self.transporte),
@@ -94,7 +97,7 @@ class DialogoDispositivo(QDialog):
 
     def _ajustar(self) -> None:
         generico = self.marca.currentData() == "generico"
-        for campo in (self.host, self.puerto, self.canales):
+        for campo in (self.host, self.puerto, self.puerto_web, self.canales):
             self.form.setRowVisible(campo, not generico)
         for campo in (self.url1, self.url2):
             self.form.setRowVisible(campo, generico)
@@ -135,6 +138,7 @@ class DialogoDispositivo(QDialog):
             if not d.usuario:
                 self._avisar("Escribe el usuario del dispositivo")
                 return None
+            d.puerto_web = self.puerto_web.value()
             d.host, d.puerto, d.canales = host, self.puerto.value(), self.canales.value()
         d.nombre = self.nombre.text().strip() or d.host
         return d, clave

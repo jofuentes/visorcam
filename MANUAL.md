@@ -158,6 +158,35 @@ Después borra el programa y la carpeta de configuración:
 Las capturas y grabaciones están en la carpeta `VisorCam` de tu usuario, salvo que la hayas
 cambiado en **Opciones**.
 
+## Ver grabaciones del NVR
+
+Selecciona una cámara del mosaico y pulsa **Grabaciones**, o usa **clic derecho › Ver
+grabaciones…** sobre la cámara. Funciona con Hikvision y Dahua; las cámaras añadidas como
+«Otra (URL RTSP)» no lo admiten.
+
+1. Elige el día. Las zonas azules de la línea de tiempo son las horas con vídeo.
+2. Haz clic en una hora para verla. La rueda del ratón acerca la línea hasta 10 minutos.
+3. **Espacio** reproduce o pausa, las flechas saltan 10 segundos y **Ctrl+P** guarda una captura.
+
+Requisitos en el equipo:
+
+- **Puerto web** accesible (normalmente el 80). Se cambia en **Editar**; con 443 u 8443 se usa HTTPS.
+- Acceso web con autenticación **Digest** y, en Hikvision, **ISAPI** disponible.
+- Un usuario con permiso de **reproducción**. Es mejor crear uno para esto que usar `admin`.
+
+Las horas son las del reloj del equipo: conviene tenerlo sincronizado por NTP. Lo más reciente
+puede tardar un par de minutos en aparecer; pulsa **Actualizar**. Cada reproducción ocupa una
+sesión del NVR; al pausar se libera.
+
+Probado en Windows con los NVR Hikvision DS-7616NI-I2/16P y DS-7616NI-K2.
+Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
+
+Para comprobar tus equipos guardados y obtener un informe sin direcciones ni contraseñas:
+
+```powershell
+.\VisorCam.exe --probar-grabaciones informe.txt
+```
+
 ## Problemas frecuentes
 
 | Síntoma | Solución |
@@ -167,6 +196,9 @@ cambiado en **Opciones**.
 | «Conexión rechazada» | RTSP desactivado o en otro puerto: revisa la configuración de red de la cámara |
 | «El canal no existe» | Pusiste más canales de los que tiene el equipo |
 | «El dispositivo rechazó el stream» | Suele ser el máximo de conexiones del NVR: cierra otros visores |
+| Grabaciones: «El puerto web no responde» | Revisa el **Puerto web** en **Editar** y que el firewall lo permita |
+| Grabaciones: «no tiene permiso» o «no aceptó el usuario» | Da permiso de reproducción a ese usuario en el NVR y pulsa **Reconectar** |
+| Grabaciones: las horas salen desplazadas | Compara el reloj del NVR; si es correcto, genera el informe de grabaciones |
 | La imagen se corta o salta | Baja los fps o el bitrate del substream, o usa cable en vez de Wi-Fi |
 | Linux: `could not load the Qt platform plugin "xcb"` | Falta `libxcb-cursor0` (`xcb-util-cursor` en Fedora) |
 | Linux: `Failed to register with host portal` en la terminal | Es un aviso inofensivo: VisorCam funciona igual |

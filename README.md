@@ -25,6 +25,7 @@ Pasos completos, requisitos y solución de problemas: **[MANUAL.md](MANUAL.md)**
 | Segundo monitor | **Nueva ventana** (estas ventanas no se reabren al iniciar) |
 | Pantalla completa | F11 |
 | Capturar / grabar | Ctrl+P / Ctrl+R sobre la celda seleccionada |
+| Ver lo grabado en el NVR | Selecciona la cámara y pulsa **Grabaciones** |
 | Quitar una cámara | Supr |
 
 En el mosaico se usa el substream, que consume poco, y al ampliar se pasa al stream
@@ -75,6 +76,8 @@ Para generar `dist/VisorCam.exe` (en Windows):
 | Archivo | Contenido |
 |---|---|
 | `visorcam/motor.py` | Conexión, decodificación, reintentos y grabación (sin Qt) |
+| `visorcam/grabaciones.py` | Búsqueda y reproducción de lo grabado en el NVR (sin Qt) |
+| `visorcam/reproduccion.py` | Ventana de grabaciones y línea de tiempo |
 | `visorcam/modelo.py` | Dispositivos, URL por marca, mosaicos, configuración |
 | `visorcam/nucleo.py` | Estado compartido entre ventanas |
 | `visorcam/mosaico.py` | Celdas de vídeo |

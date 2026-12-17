@@ -16,6 +16,7 @@ from .dialogos import DialogoCuadricula, DialogoDispositivo
 from .modelo import PREDEFINIDAS, disposicion
 from .mosaico import Mosaico, mime_camaras
 from .nucleo import Nucleo
+from .reproduccion import VentanaGrabaciones
 
 ESTILO = """
 QWidget { background: #1b1f23; color: #dfe4e8; }
@@ -29,9 +30,9 @@ QToolButton:focus, QPushButton:focus { border-color: #e8a33d; }
 QToolButton:disabled, QPushButton:disabled { color: #66707a; }
 QToolButton::menu-indicator { image: none; }
 QToolButton#qt_toolbar_ext_button { padding: 0; border: 0; background: #343b42; }
-QLineEdit, QSpinBox, QComboBox { background: #101316; border: 1px solid #3a424a;
+QLineEdit, QAbstractSpinBox, QComboBox { background: #101316; border: 1px solid #3a424a;
     border-radius: 4px; padding: 5px; selection-background-color: #8a5f1e; }
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color: #e8a33d; }
+QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: #e8a33d; }
 QTreeWidget { background: #15181b; border: 0; outline: 0; }
 QTreeWidget::item { padding: 4px 2px; }
 QTreeWidget::item:hover { background: #242a2f; }
@@ -115,6 +116,8 @@ class VentanaMosaico(QMainWindow):
         barra.addSeparator()
         self.accion_capturar = barra.addAction("Capturar", self._capturar)
         self.accion_grabar = barra.addAction("Grabar", self._grabar)
+        self.accion_grabaciones = barra.addAction("Grabaciones", self._grabaciones)
+        self.accion_grabaciones.setToolTip("Ver lo grabado en el NVR por la cámara seleccionada")
         barra.addSeparator()
         pantalla = barra.addAction("Pantalla completa", self.alternar_pantalla)
         pantalla.setToolTip("F11 · Esc para salir")
@@ -153,6 +156,7 @@ class VentanaMosaico(QMainWindow):
         clave = sel.clave if sel else None
         self.accion_capturar.setEnabled(bool(clave))
         self.accion_grabar.setEnabled(bool(clave))
+        self.accion_grabaciones.setEnabled(self.nucleo.tiene_grabaciones(clave))
         self.accion_grabar.setText("Detener grabación" if clave in self.nucleo.grabadores else "Grabar")
 
     def _personalizada(self) -> None:
@@ -170,6 +174,11 @@ class VentanaMosaico(QMainWindow):
         sel = self.mosaico.seleccionada
         if sel and sel.clave:
             self.nucleo.alternar_grabacion(sel.clave)
+
+    def _grabaciones(self) -> None:
+        sel = self.mosaico.seleccionada
+        if sel and self.nucleo.tiene_grabaciones(sel.clave):
+            self.nucleo.ver_grabaciones.emit(sel.clave)
 
     # -- vistas
     def _llenar_vistas(self) -> None:
@@ -262,11 +271,12 @@ class ArbolCamaras(QTreeWidget):
 
 class VentanaPrincipal(VentanaMosaico):
     def __init__(self, nucleo: Nucleo):
-        self.extras: list[VentanaMosaico] = []
+        self.extras: list[QMainWindow] = []
         super().__init__(nucleo)
         self.setWindowTitle("VisorCam")
         self._crear_lista()
         nucleo.dispositivos_cambiados.connect(self._llenar_arbol)
+        nucleo.ver_grabaciones.connect(self._ver_grabaciones)
         self._llenar_arbol()
         self.resize(1200, 720)
         ultima = nucleo.config.ultima
@@ -296,7 +306,12 @@ class VentanaPrincipal(VentanaMosaico):
         return [*super()._accesorios(), self.panel]
 
     def _nueva_ventana(self) -> None:
-        v = VentanaMosaico(self.nucleo)
+        self._abrir_extra(VentanaMosaico(self.nucleo))
+
+    def _ver_grabaciones(self, clave: str) -> None:
+        self._abrir_extra(VentanaGrabaciones(self.nucleo, clave))
+
+    def _abrir_extra(self, v: QMainWindow) -> None:
         self.extras.append(v)
         v.destroyed.connect(lambda: self.extras.remove(v) if v in self.extras else None)
         v.show()
@@ -407,6 +422,8 @@ class VentanaPrincipal(VentanaMosaico):
         menu.addAction("Ver" if len(claves) == 1 else "Ver todos los canales",
                        lambda: self._doble_clic(it))
         if len(claves) == 1:
+            if self.nucleo.tiene_grabaciones(claves[0]):
+                menu.addAction("Ver grabaciones…", lambda: self._ver_grabaciones(claves[0]))
             menu.addAction("Cambiar nombre…", lambda: self._renombrar(claves[0]))
         menu.addSeparator()
         menu.addAction("Reconectar", lambda: self.nucleo.reconectar(disp_id))

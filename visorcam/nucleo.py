@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
+from .grabaciones import Reproductor, Tramo
 from .modelo import Config, Dispositivo, clave_camara
 from .motor import DETENIDO, RECHAZADO, Acceso, Flujo, Fuente, Grabador, nombre_seguro, ruta_libre
 
@@ -20,6 +23,7 @@ class Nucleo(QObject):
     vistas_cambiadas = Signal()
     ajustes_cambiados = Signal()
     grabaciones_cambiadas = Signal()
+    ver_grabaciones = Signal(str)
 
     def __init__(self, config: Config):
         super().__init__()
@@ -29,6 +33,17 @@ class Nucleo(QObject):
         self._cerrando: list[Grabador] = []
         self._reloj = QTimer(self, interval=1000, timeout=self._revisar_grabaciones)
         self._reloj.start()
+        # El recolector de Python actúa en el hilo que esté corriendo. Si uno de
+        # vídeo destruye una ventana ya cerrada, Qt cierra el programa de golpe:
+        # se desactiva y se llama solo desde el hilo de la interfaz.
+        gc.disable()
+        self._vueltas = 0
+        self._limpieza = QTimer(self, interval=1000, timeout=self._recolectar)
+        self._limpieza.start()
+
+    def _recolectar(self) -> None:
+        self._vueltas += 1
+        gc.collect(2 if self._vueltas % 60 == 0 else 1 if self._vueltas % 10 == 0 else 0)
 
     def guardar(self) -> None:
         try:
@@ -42,7 +57,7 @@ class Nucleo(QObject):
         self.ajustes_cambiados.emit()
 
     # -- streams
-    def _acceso(self, disp: Dispositivo) -> Acceso:
+    def acceso(self, disp: Dispositivo) -> Acceso:
         return self.accesos.setdefault(disp.id, Acceso())
 
     def _fuente(self, clave: str, principal: bool) -> tuple[Fuente, Acceso] | None:
@@ -59,7 +74,7 @@ class Nucleo(QObject):
             gpu=principal and self.config.ajustes["gpu"],
             hilos=min(4, os.cpu_count() or 1) if principal else 1,
         )
-        return fuente, self._acceso(disp)
+        return fuente, self.acceso(disp)
 
     def crear_flujo(self, clave: str, principal: bool) -> Flujo | None:
         par = self._fuente(clave, principal)
@@ -68,6 +83,18 @@ class Nucleo(QObject):
         flujo = Flujo(*par)
         flujo.start()
         return flujo
+
+    def crear_reproductor(self, clave: str, tramos: list[Tramo], momento: datetime) -> Reproductor:
+        disp, canal = self.config.camara(clave)
+        secreto = self.config.clave(disp.id)
+        rep = Reproductor(*self._fuente(clave, True),
+                          lambda ini, fin: disp.url_grabacion(canal, secreto, ini, fin), tramos, momento)
+        rep.start()
+        return rep
+
+    def tiene_grabaciones(self, clave: str | None) -> bool:
+        cam = self.config.camara(clave)
+        return bool(cam and cam[0].tiene_grabaciones)
 
     def reconectar(self, disp_id: str) -> None:
         """Olvida el estado de acceso y reinicia todo lo del dispositivo."""
@@ -103,7 +130,7 @@ class Nucleo(QObject):
         return [clave_camara(disp_id, c) for c in range(1, disp.canales + 1)]
 
     # -- capturas y grabaciones
-    def capturar(self, clave: str, flujo: Flujo | None) -> None:
+    def capturar(self, clave: str, flujo: Flujo | None, momento: datetime | None = None) -> None:
         rgb = flujo.captura() if flujo else None
         if rgb is None:
             self.aviso.emit("No hay imagen que capturar")
@@ -113,7 +140,7 @@ class Nucleo(QObject):
         carpeta = Path(self.config.ajustes["carpeta"]) / "Capturas"
         try:
             carpeta.mkdir(parents=True, exist_ok=True)
-            ruta = ruta_libre(carpeta, nombre_seguro(self.config.nombre_camara(clave)), "jpg")
+            ruta = ruta_libre(carpeta, nombre_seguro(self.config.nombre_camara(clave)), "jpg", momento)
             correcto = imagen.save(str(ruta), "JPG", 92)
         except OSError:
             correcto = False

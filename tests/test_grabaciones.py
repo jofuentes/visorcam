@@ -1,0 +1,198 @@
+import time
+from datetime import date, datetime, timedelta
+
+import pytest
+from conftest import esperar
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from test_interfaz import app, hasta, pausa  # noqa: F401
+
+from visorcam.grabaciones import TERMINADO, Reproductor, Tramo, Web, buscar_dia, tramo_desde, unir
+from visorcam.modelo import Config, Dispositivo
+from visorcam.motor import EN_VIVO, RECHAZADO, Acceso, Fallo, Fuente
+from visorcam.nucleo import Nucleo
+from visorcam.prueba_nvr import probar_todos
+from visorcam.ventana import VentanaPrincipal
+
+DIA = date(2026, 12, 16)
+
+
+def h(hora, minuto=0, seg=0, dia=16):
+    return datetime(2026, 12, dia, hora, minuto, seg)
+
+
+def test_url_y_tramos():
+    d = Dispositivo("a", "hikvision", "10.0.0.1")
+    assert d.url_grabacion(3, "p@s", h(8), h(9)) == (
+        "rtsp://admin:p%40s@10.0.0.1:554/Streaming/tracks/301?starttime=20261216T080000Z&endtime=20261216T090000Z")
+    d.marca = "dahua"
+    assert d.url_grabacion(2, "x", h(8), h(9)).endswith(
+        "/cam/playback?channel=2&subtype=0&starttime=2026_12_16_08_00_00&endtime=2026_12_16_09_00_00")
+    t = unir([Tramo(h(9), h(10)), Tramo(h(22, dia=15), h(1)), Tramo(h(8), h(8, 59, 58)), Tramo(h(23), h(2, dia=17))],
+             h(0), h(0, dia=17))
+    assert t == [Tramo(h(0), h(1)), Tramo(h(8), h(10)), Tramo(h(23), h(0, dia=17))]
+    assert tramo_desde(t, h(5)) == tramo_desde(t, h(9)) == t[1]
+    assert tramo_desde(t[:2], h(10)) is None
+
+
+@pytest.mark.parametrize("marca", ["hikvision", "dahua"])
+def test_buscar_con_paginas(web, marca):
+    # 250 archivos separados un minuto, y uno de otro canal que no debe salir.
+    archivos = [(2, h(1) + timedelta(minutes=2 * i), h(1, 1) + timedelta(minutes=2 * i)) for i in range(250)]
+    w = web(archivos=[*archivos, (1, h(20), h(21))])
+    d = Dispositivo("n", marca, "127.0.0.1", puerto_web=w.puerto, canales=4)
+    cliente = Web(d, w.clave, Acceso())
+    r = buscar_dia(cliente, 2, DIA)
+    assert [(t.inicio, t.fin) for t in r] == [a[1:] for a in archivos]
+    assert buscar_dia(cliente, 3, DIA) == [] and not w.buscadores and w.rechazos == 0
+
+
+def test_mala_clave_un_solo_intento_y_permisos(web):
+    w = web()
+    d = Dispositivo("n", "hikvision", "127.0.0.1", puerto_web=w.puerto)
+    a = Acceso()
+    for _ in range(3):
+        with pytest.raises(Fallo) as e:
+            buscar_dia(Web(d, "mala", a), 1, DIA)
+        assert e.value.tipo == "auth"
+    assert w.rechazos == 1 and a.rechazado
+    w.estado = 403
+    a = Acceso()
+    with pytest.raises(Fallo, match="permiso"):
+        buscar_dia(Web(d, w.clave, a), 1, DIA)
+    assert not a.rechazado and not a.sin_grabaciones
+    d.puerto_web = 1
+    with pytest.raises(Fallo, match="no responde"):
+        buscar_dia(Web(d, w.clave, Acceso()), 1, DIA)
+
+
+def reproducir(s, tramos, momento, marca="hikvision", clave=None):
+    d = Dispositivo("n", marca, "127.0.0.1", s.puerto)
+    r = Reproductor(Fuente([]), Acceso(), lambda a, b: d.url_grabacion(1, clave or s.clave, a, b), tramos, momento)
+    r.objetivo = (320, 180)
+    r.start()
+    return r
+
+
+@pytest.mark.parametrize("marca", ["hikvision", "dahua"])
+def test_reproduce_a_velocidad_real_y_salta_huecos(servidor, marca):
+    s = servidor()
+    s.prisa = 4  # el equipo envía de más: debe frenarse
+    tramos = [Tramo(h(8), h(8, 0, 4)), Tramo(h(10), h(10, 0, 30))]
+    r = reproducir(s, tramos, h(8, 0, 1), marca)
+    assert esperar(lambda: r.estado == EN_VIVO)
+    t0, p0 = time.monotonic(), r.posicion
+    time.sleep(1.5)
+    assert abs((r.posicion - p0).total_seconds() - (time.monotonic() - t0)) < 0.4
+    assert esperar(lambda: r.posicion > h(10, 0, 1), 8) and r.estado == EN_VIVO
+    assert len(s.rutas) == 2
+    r.detener()
+    r.join(3)
+    assert not r.is_alive() and r.captura() is not None
+    assert esperar(lambda: not s.conexiones)  # la sesión del NVR queda libre
+
+
+def test_final_silencioso_y_mala_clave(servidor, monkeypatch):
+    monkeypatch.setattr("visorcam.motor.ESPERA_LECTURA", 1.0)
+    s = servidor()
+    s.calla_al_final = True
+    r = reproducir(s, [Tramo(h(8), h(8, 0, 3))], h(8))
+    assert esperar(lambda: r.estado == TERMINADO) and r.posicion == h(8, 0, 3)
+    r = reproducir(s, [Tramo(h(8), h(9))], h(8), clave="mala")
+    assert esperar(lambda: r.estado == RECHAZADO) and s.rechazos == 1
+
+
+def test_corte_de_red_continua_donde_iba(servidor):
+    s = servidor()
+    r = reproducir(s, [Tramo(h(8), h(9))], h(8, 30))
+    assert esperar(lambda: r.posicion > h(8, 30, 2))
+    s.cortar()
+    assert esperar(lambda: len(s.rutas) == 2) and esperar(lambda: r.estado == EN_VIVO)
+    assert "T08300" in s.rutas[1] and "T083000Z" not in s.rutas[1]
+    r.detener()
+
+
+@pytest.fixture
+def visor(app, tmp_path, servidor, web):  # noqa: F811
+    s = servidor()
+    w = web(archivos=[(1, h(8), h(9)), (1, h(12), h(13)), (2, h(8), h(8, 30))])
+    cfg = Config(tmp_path / "config.json")
+    cfg.ajustes["carpeta"] = str(tmp_path / "salida")
+    v = VentanaPrincipal(Nucleo(cfg))
+    v.srv, v.web = s, w
+    v.d = Dispositivo("NVR", "hikvision", "127.0.0.1", s.puerto, w.puerto, canales=2)
+    v.nucleo.guardar_dispositivo(v.d, s.clave)
+    v.show()
+    yield v
+    v.close()
+
+
+def test_ventana(visor, tmp_path):
+    v = visor
+    k1, k2 = v.nucleo.camaras(v.d.id)
+    v.mosaico.colocar(k1)
+    assert v.accion_grabaciones.isEnabled()
+    v._grabaciones()
+    g = v.extras[0]
+    g.fecha.setDate(DIA)
+    assert hasta(lambda: g.tramos) and g.rep is None and len(g.linea.tramos) == 2
+    # Clic en las 8:30 de la línea de tiempo.
+    QTest.mouseClick(g.linea, Qt.MouseButton.LeftButton, pos=QPoint(round(g.linea._x(8.5 * 3600)), 30))
+    assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO and g.pantalla.imagen is not None)
+    assert abs((g.posicion - h(8, 30)).total_seconds()) < 120 and g.pantalla.texto == ""
+    g._capturar()
+    assert "2026-12-16_08-" in next((tmp_path / "salida/Capturas").glob("*.jpg")).name
+    # Pausa: libera la sesión y conserva posición e imagen; después sigue desde ahí.
+    g.alternar()
+    quieta = g.posicion
+    pausa(400)
+    assert g.rep is None and g.posicion == quieta and g.pantalla.imagen is not None
+    g.alternar()
+    assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO) and g.posicion >= quieta
+    # Varios saltos seguidos abren una sola sesión.
+    pausa(100)
+    n, antes = len(v.srv.rutas), g.posicion
+    for _ in range(3):
+        g.saltar(60)
+    assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO) and len(v.srv.rutas) == n + 1
+    assert timedelta(seconds=179) < g.posicion - antes < timedelta(seconds=185)
+    g.ir_a(h(10))  # hueco: va al siguiente tramo
+    assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO) and h(12) <= g.posicion < h(12, 0, 5)
+    # Otra cámara conserva la hora; otro día no tiene nada.
+    g.camara.setCurrentIndex(1)
+    g.cambiar(clave=k2)
+    assert hasta(lambda: g._busqueda is None) and g.posicion.hour == 12 and len(g.tramos) == 1
+    g.fecha.setDate(date(2026, 12, 10))
+    assert hasta(lambda: g._busqueda is None) and "No hay grabaciones" in g.pantalla.texto
+    assert not g.b_play.isEnabled()
+    v.nucleo.eliminar_dispositivo(v.d.id)
+    assert hasta(lambda: not v.extras)
+
+
+def test_linea_tiempo_zoom(visor):
+    v = visor
+    v._ver_grabaciones(v.nucleo.camaras(v.d.id)[0])
+    li = v.extras[0].linea
+    li._encuadrar(3600, 3600)
+    assert (li.desde, li.hasta) == (3600, 7200)
+    assert abs(li._s(li._x(5000)) - 5000) < 0.01
+    li.poner_cursor(20000)
+    assert li.desde <= 20000 <= li.hasta and li.hasta - li.desde == 3600
+    li._encuadrar(90000, 10)
+    assert li.hasta == 86400 and li.hasta - li.desde == 600
+    li.ver_todo()
+    assert (li.desde, li.hasta) == (0, 86400)
+
+
+def test_informe(visor, tmp_path):
+    ahora = datetime.now().replace(microsecond=0)
+    visor.web.archivos = [(1, ahora - timedelta(hours=3), ahora)]
+    destino = tmp_path / "i.txt"
+    import threading
+    t = threading.Thread(target=probar_todos, args=(visor.nucleo.config, str(destino)))
+    t.start()
+    assert hasta(lambda: not t.is_alive(), 40)
+    texto = destino.read_text("utf-8")
+    assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
+    for secreto in ("127.0.0.1", visor.srv.clave, "NVR", "admin"):
+        assert secreto not in texto

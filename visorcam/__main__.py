@@ -32,6 +32,10 @@ def diagnostico(destino: str) -> int:
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "--diagnostico":
         return diagnostico(sys.argv[2])
+    if len(sys.argv) == 3 and sys.argv[1] == "--probar-grabaciones":
+        from .prueba_nvr import probar_todos
+
+        return probar_todos(Config(), sys.argv[2])
     app = QApplication(sys.argv)
     app.setApplicationName("VisorCam")
     app.setDesktopFileName("visorcam")

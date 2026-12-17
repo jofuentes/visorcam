@@ -15,6 +15,7 @@ import struct
 import sys
 import threading
 import time
+from datetime import datetime
 
 import av
 import numpy as np
@@ -52,6 +53,8 @@ class Servidor(socketserver.ThreadingTCPServer):
         self.conexiones: set[socket.socket] = set()
         self.rutas: list[str] = []
         self.sin_substream = False
+        self.prisa = 1  # velocidad a la que envía las grabaciones
+        self.calla_al_final = False  # al acabar deja de enviar sin cerrar
         self._videos = {}
         self._cerrojo = threading.Lock()
         super().__init__(("127.0.0.1", puerto), _Sesion)
@@ -135,19 +138,25 @@ class _Sesion(socketserver.StreamRequestHandler):
                 if not cam:
                     self.responder(cseq, "404 Not Found")
                     continue
-                video = self.server.video(*cam)
+                video = self.server.video(*cam[:2])
                 self.responder(cseq, cab=["Content-Type: application/sdp", f"Content-Base: {url}/"],
                                cuerpo=self.sdp(video))
             elif metodo == "SETUP":
                 self.responder(cseq, cab=["Transport: RTP/AVP/TCP;unicast;interleaved=0-1", "Session: 1"])
             elif metodo == "PLAY":
                 self.responder(cseq, cab=["Session: 1"])
-                self.emitir(video)
+                self.emitir(video, cam[2])
                 return
             else:
                 self.responder(cseq)
 
     def interpretar(self, url):
+        """(canal, principal, segundos que dura o None si es directo)."""
+        if m := (re.search(r"/Streaming/tracks/(\d+)01\?starttime=(\w+)&endtime=(\w+)", url)
+                 or re.search(r"/cam/playback\?channel=(\d+)&subtype=0&starttime=(\w+)&endtime=(\w+)", url)):
+            f = "%Y%m%dT%H%M%SZ" if "Z" in m[2] else "%Y_%m_%d_%H_%M_%S"
+            ini, fin = (datetime.strptime(x, f) for x in (m[2], m[3]))
+            return int(m[1]), True, (fin - ini).total_seconds()
         if m := re.search(r"/Streaming/Channels/(\d+)0([12])", url):
             canal, principal = int(m[1]), m[2] == "1"
         elif m := re.search(r"/cam/realmonitor\?channel=(\d+)&subtype=([01])", url):
@@ -156,7 +165,7 @@ class _Sesion(socketserver.StreamRequestHandler):
             return None
         if canal > self.server.canales or (self.server.sin_substream and not principal):
             return None
-        return canal, principal
+        return canal, principal, None
 
     def sdp(self, video):
         def b64(n):
@@ -171,9 +180,10 @@ class _Sesion(socketserver.StreamRequestHandler):
         return (f"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=cam\r\nt=0 0\r\nm=video 0 RTP/AVP 96\r\n"
                 f"a=control:trackID=1\r\na=rtpmap:96 {fmt}\r\n").encode()
 
-    def emitir(self, video):
+    def emitir(self, video, dura):
         seq, i, t0 = 0, 0, time.monotonic()
-        while True:
+        fps = FPS * self.server.prisa if dura else FPS
+        while dura is None or i < dura * FPS:
             ts = i * 90000 // FPS & 0xFFFFFFFF
             cargas = [c for nal in video[i % len(video)] for c in self.trocear(nal)]
             for j, c in enumerate(cargas):
@@ -182,7 +192,10 @@ class _Sesion(socketserver.StreamRequestHandler):
                 self.wfile.write(struct.pack("!cBH", b"$", 0, len(rtp)) + rtp)
                 seq += 1
             i += 1
-            time.sleep(max(0, t0 + i / FPS - time.monotonic()))
+            time.sleep(max(0, t0 + i / fps - time.monotonic()))
+
+        if self.server.calla_al_final:
+            self.connection.recv(1)
 
     def trocear(self, nal, mtu=1400):
         if len(nal) <= mtu:

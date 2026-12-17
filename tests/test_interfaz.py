@@ -1,4 +1,7 @@
+import gc
+import threading
 import time
+import weakref
 
 import pytest
 from conftest import esperar
@@ -152,6 +155,22 @@ def test_captura_grabacion_y_borrado(ventana, tmp_path):
     assert len(g.archivos) == 1 and g.archivos[0].stat().st_size > 5000
     v.nucleo.eliminar_dispositivo(v.d.id)
     assert claves(v) == [None] * 9 and v.arbol.topLevelItemCount() == 0
+
+
+def test_las_ventanas_se_destruyen_en_el_hilo_de_la_interfaz(app, tmp_path):
+    gc.enable()
+    nucleo = Nucleo(Config(tmp_path / "c.json"))
+    assert not gc.isenabled()
+
+    class Ciclo:
+        pass
+
+    c, hilos = Ciclo(), []
+    c.yo = c
+    weakref.finalize(c, lambda: hilos.append(threading.current_thread()))
+    del c
+    assert hasta(lambda: hilos, 5) and hilos == [threading.main_thread()]
+    nucleo.deleteLater()
 
 
 def test_segunda_ventana(ventana):

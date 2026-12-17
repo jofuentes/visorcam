@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 import time
@@ -35,6 +36,14 @@ def almacen():
     keyring.set_keyring(EnMemoria())
 
 
+@pytest.fixture(autouse=True)
+def recolector():
+    """Como en el visor: las ventanas de cada prueba se destruyen en este hilo."""
+    gc.disable()
+    yield
+    gc.collect()
+
+
 @pytest.fixture
 def servidor():
     from servidor_rtsp import Servidor
@@ -43,6 +52,21 @@ def servidor():
 
     def crear(**kw):
         creados.append(Servidor(**kw))
+        return creados[-1]
+
+    yield crear
+    for s in creados:
+        s.cerrar()
+
+
+@pytest.fixture
+def web():
+    from servidor_web import ServidorWeb
+
+    creados = []
+
+    def crear(**kw):
+        creados.append(ServidorWeb(**kw))
         return creados[-1]
 
     yield crear

@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from .grabaciones import Reproductor, Tramo
+from .grabaciones import Exportador, Reproductor, Tramo
 from .modelo import Config, Dispositivo, clave_camara
 from .motor import DETENIDO, RECHAZADO, Acceso, Flujo, Fuente, Grabador, nombre_seguro, ruta_libre
 
@@ -24,13 +24,15 @@ class Nucleo(QObject):
     ajustes_cambiados = Signal()
     grabaciones_cambiadas = Signal()
     ver_grabaciones = Signal(str)
+    exportacion_terminada = Signal(str)
 
     def __init__(self, config: Config):
         super().__init__()
         self.config = config
         self.accesos: dict[str, Acceso] = {}
         self.grabadores: dict[str, Grabador] = {}
-        self._cerrando: list[Grabador] = []
+        self.exportador: Exportador | None = None  # uno a la vez: ocupa una sesión del NVR
+        self._cerrando: list[Grabador | Exportador] = []
         self._reloj = QTimer(self, interval=1000, timeout=self._revisar_grabaciones)
         self._reloj.start()
         # El recolector de Python actúa en el hilo que esté corriendo. Si uno de
@@ -92,6 +94,32 @@ class Nucleo(QObject):
         rep.start()
         return rep
 
+    def exportar(self, clave: str, tramos: list[Tramo], inicio: datetime, fin: datetime) -> None:
+        if self.exportador:
+            return
+        disp, canal = self.config.camara(clave)
+        secreto = self.config.clave(disp.id)
+        self._exporta_de = disp.id
+        self.exportador = Exportador(
+            Fuente([], disp.transporte), self.acceso(disp),
+            lambda a, b: disp.url_grabacion(canal, secreto, a, b), tramos, inicio, fin,
+            Path(self.config.ajustes["carpeta"]) / "Exportaciones", self.config.nombre_camara(clave))
+        self.exportador.start()
+
+    def cancelar_exportacion(self) -> None:
+        e, self.exportador = self.exportador, None
+        if e:
+            e.detener()
+            self._cerrando.append(e)
+            self.exportacion_terminada.emit("Exportación cancelada")
+
+    def _revisar_exportacion(self) -> None:
+        e = self.exportador
+        if e and not e.is_alive():
+            self.exportador = None
+            self.aviso.emit(e.resumen)
+            self.exportacion_terminada.emit(e.resumen)
+
     def tiene_grabaciones(self, clave: str | None) -> bool:
         cam = self.config.camara(clave)
         return bool(cam and cam[0].tiene_grabaciones)
@@ -119,6 +147,8 @@ class Nucleo(QObject):
     def eliminar_dispositivo(self, disp_id: str) -> None:
         for clave in [k for k in self.grabadores if k.split("/")[0] == disp_id]:
             self.detener_grabacion(clave)
+        if self.exportador and self._exporta_de == disp_id:
+            self.cancelar_exportacion()
         self.config.borrar_dispositivo(disp_id)
         self.accesos.pop(disp_id, None)
         self.guardar()
@@ -175,6 +205,7 @@ class Nucleo(QObject):
             self.grabar(clave)
 
     def _revisar_grabaciones(self) -> None:
+        self._revisar_exportacion()
         self._cerrando = [g for g in self._cerrando if g.is_alive()]
         for clave, g in list(self.grabadores.items()):
             if g.estado in (DETENIDO, RECHAZADO):
@@ -185,6 +216,7 @@ class Nucleo(QObject):
 
     def cerrar(self) -> None:
         """Cierra los archivos de grabación antes de salir."""
+        self.cancelar_exportacion()
         hilos = [*self.grabadores.values(), *self._cerrando]
         for g in hilos:
             g.detener()

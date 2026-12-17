@@ -1,4 +1,4 @@
-"""Grabaciones guardadas en el NVR: búsqueda por HTTP y reproducción por RTSP.
+"""Grabaciones guardadas en el NVR: búsqueda por HTTP, reproducción y exportación por RTSP.
 
 No depende de Qt. Todas las horas son las del reloj del equipo, sin zona horaria.
 """
@@ -15,20 +15,26 @@ import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Callable
 from urllib.parse import urlencode
 
+import av
 import av.error
 
 from .modelo import Dispositivo
 from .motor import (
-    CONECTANDO, DETENIDO, RECHAZADO, REINTENTANDO, Acceso, Fallo, Flujo, Fuente, _Detenido, clasificar,
+    CONECTANDO, DETENIDO, EN_VIVO, RECHAZADO, REINTENTANDO, Acceso, Fallo, Flujo, Fuente, _Detenido, _Hilo,
+    clasificar, nombre_seguro, ruta_libre,
 )
 
 TERMINADO = "terminado"
 ESPERA_WEB = 10.0
 HUECO_MIN = timedelta(seconds=5)  # los archivos consecutivos dejan huecos de 1 o 2 segundos
 MARGEN_FIN = timedelta(seconds=10)
+# El vídeo empieza en el fotograma clave cercano a la hora pedida, no en ella: la
+# posición calculada puede diferir de la real en lo que dura un grupo de imágenes.
+MARGEN_CLAVE = timedelta(seconds=5)
 
 
 @dataclass(frozen=True)
@@ -359,3 +365,197 @@ class Reproductor(Flujo):
                 self.posicion += timedelta(seconds=delta)
                 self._publicar(frame)
             yield
+
+
+# ---------------------------------------------------------- exportación
+class Exportador(_Hilo):
+    """Guarda en MP4, sin recomprimir, lo grabado entre dos horas.
+
+    Va al ritmo al que envía el equipo. Los huecos sin grabación se omiten. El
+    archivo lleva un nombre provisional hasta que está completo; si se cancela,
+    se borra, y si falla a medias se conserva lo recibido.
+    """
+
+    inmediato = False
+
+    def __init__(self, fuente: Fuente, acceso: Acceso, url: Callable[[datetime, datetime], str],
+                 tramos: list[Tramo], inicio: datetime, fin: datetime, carpeta: Path, nombre: str):
+        super().__init__(fuente, acceso, "exportador")
+        self._url = url
+        self._tramos = unir(tramos, inicio, fin)
+        self._tramo: Tramo | None = None
+        self.inicio, self.posicion = inicio, inicio
+        self.carpeta, self.nombre = Path(carpeta), nombre_seguro(nombre)
+        self.archivos: list[Path] = []
+        self.segundos = 0.0  # vídeo escrito
+        self.resumen = ""  # resultado para el usuario
+        self._salida = self._destino = self._parcial = self._formato = None
+        self._reloj = 0.0  # segundos de vídeo en el archivo actual
+
+    @property
+    def formato(self) -> str:
+        return "{} {}x{}".format(*self._formato[:3]) if self._formato else ""
+
+    @property
+    def avance(self) -> float:
+        total = sum((t.fin - t.inicio).total_seconds() for t in self._tramos)
+        pos = self.posicion
+        hecho = sum((min(pos, t.fin) - t.inicio).total_seconds() for t in self._tramos if t.inicio < pos)
+        return min(1.0, hecho / total) if total else 0.0
+
+    def run(self) -> None:
+        estado, problema = DETENIDO, ""
+        try:
+            problema = self._exportar()
+            if not self._fin.is_set():
+                self._cerrar_archivo()
+                estado = DETENIDO if problema else TERMINADO
+        except Exception as e:
+            problema = str(clasificar(e))
+        finally:
+            self._descartar()
+        if self._fin.is_set():
+            for ruta in self.archivos:
+                ruta.unlink(missing_ok=True)
+            self.archivos = []
+            self.resumen = "Exportación cancelada"
+        elif self.archivos:
+            donde = f"{self.archivos[0]}" + (f" y {len(self.archivos) - 1} más" if len(self.archivos) > 1 else "")
+            self.resumen = f"Fragmento incompleto ({problema}): {donde}" if problema else f"Fragmento guardado: {donde}"
+        else:
+            self.resumen = f"No se pudo exportar: {problema or 'el equipo no envió vídeo'}"
+            estado = DETENIDO
+        self.detalle, self.estado = problema, estado
+
+    def _exportar(self) -> str:
+        """Recorre los tramos. Devuelve qué faltó, o vacío si está todo."""
+        fallidos, problema = 0, ""
+        while not self._fin.is_set():
+            self._tramo = t = tramo_desde(self._tramos, self.posicion)
+            if t is None:
+                break
+            partida = self.posicion = max(self.posicion, t.inicio)
+            escrito, cont, fallo = self.segundos, None, None
+            try:
+                self.estado = CONECTANDO
+                self.fuente.urls = [self._url(partida, t.fin)]
+                cont = self._conectar()
+                for _ in self._procesar(cont):
+                    if self._fin.is_set():
+                        break
+            except _Detenido:
+                break
+            except Exception as e:
+                fallo = clasificar(e)
+            finally:
+                if cont is not None:
+                    try:
+                        cont.close()
+                    except Exception:
+                        pass
+            if self._fin.is_set():
+                break
+            if fallo and fallo.tipo == "fatal":
+                return str(fallo)
+            if fallo and fallo.tipo == "auth":
+                self.acceso.sin_grabaciones = True
+                return "el usuario no tiene permiso de reproducción"
+            if self.segundos > escrito and t.fin - self.posicion <= MARGEN_CLAVE:
+                self.posicion, fallidos = t.fin, 0
+                continue
+            fallidos = 0 if self.posicion - partida > timedelta(seconds=1) else fallidos + 1
+            if fallidos >= 3:
+                if fallo is None or t.fin - self.posicion <= MARGEN_FIN:  # ahí no hay más vídeo
+                    if t.fin - self.posicion > MARGEN_FIN:
+                        problema = f"falta vídeo desde las {self.posicion:%H:%M:%S}"
+                    self.posicion, fallidos = t.fin, 0
+                    continue
+                return Reproductor._explicar(fallo)
+            self.estado = REINTENTANDO
+            self._fin.wait(2.0 ** fallidos)
+        return problema
+
+    def _procesar(self, cont):
+        video = cont.streams.video[0]
+        base = video.time_base
+        ultimo, espera_clave = None, True
+        for p in cont.demux(video):
+            if p.size == 0:
+                return
+            marca = p.dts if p.dts is not None else p.pts
+            delta = 0.0
+            if marca is not None:
+                t = float(marca * base)
+                if ultimo is not None:
+                    delta = t - ultimo
+                    if not 0 <= delta < 10:
+                        delta = 0.04
+                ultimo = t
+            self.posicion += timedelta(seconds=delta)
+            # Hay equipos que no respetan la hora final.
+            if self.posicion >= self._tramo.fin + MARGEN_CLAVE:
+                return
+            if espera_clave:
+                if not p.is_keyframe:
+                    yield
+                    continue
+                espera_clave = False
+                self._preparar_archivo(video)
+                delta = 0.04 if self._reloj else 0.0
+            self._reloj += delta
+            self.segundos += delta
+            adelanto = max(0, p.pts - p.dts) if None not in (p.pts, p.dts) else 0
+            dts = max(round(self._reloj / base), self._ultimo_dts + 1)
+            p.dts, p.pts = dts, dts + adelanto
+            self._ultimo_dts = dts
+            p.stream = self._destino
+            try:
+                self._salida.mux(p)
+            except Exception:
+                raise Fallo("fatal", "no se pudo escribir el archivo, ¿disco lleno?") from None
+            self.estado = EN_VIVO
+            yield
+
+    def _preparar_archivo(self, video) -> None:
+        """Sigue en el mismo archivo salvo que la cámara cambiara de formato."""
+        c = video.codec_context
+        formato = (c.name, c.width, c.height, video.time_base)
+        if self._salida is not None and formato == self._formato:
+            return
+        self._cerrar_archivo()
+        try:
+            self.carpeta.mkdir(parents=True, exist_ok=True)
+            self._parcial = self.carpeta / f"{self.nombre}_{uuid.uuid4().hex[:8]}.parcial"
+            self._salida = av.open(str(self._parcial), "w", format="mp4")
+            self._destino = self._salida.add_stream_from_template(video)
+            if c.name == "hevc":
+                self._destino.codec_context.codec_tag = "hvc1"  # QuickTime no abre «hev1»
+        except Exception:
+            raise Fallo("fatal", "no se pudo crear el archivo") from None
+        self._formato, self._reloj, self._ultimo_dts = formato, 0.0, -1
+
+    def _cerrar_archivo(self) -> None:
+        if self._salida is None:
+            return
+        salida, self._salida = self._salida, None
+        try:
+            salida.close()
+            ruta = ruta_libre(self.carpeta, self.nombre, "mp4", self.inicio)
+            self._parcial.rename(ruta)
+        except Exception:
+            raise Fallo("fatal", "no se pudo terminar el archivo, ¿disco lleno?") from None
+        self._parcial = None
+        self.archivos.append(ruta)
+
+    def _descartar(self) -> None:
+        try:
+            if self._salida is not None:
+                self._salida.close()
+        except Exception:
+            pass
+        self._salida = None
+        if self._parcial is not None:
+            try:
+                self._parcial.unlink(missing_ok=True)
+            except OSError:
+                pass

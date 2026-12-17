@@ -7,10 +7,11 @@ usuarios, contraseñas ni nombres de equipos.
 from __future__ import annotations
 
 import re
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
-from .grabaciones import Reproductor, Web, buscar, buscar_dia, leer_hora, leer_xml, unir
+from .grabaciones import Exportador, Reproductor, Web, buscar, buscar_dia, leer_hora, leer_xml, unir
 from .modelo import Config, Dispositivo
 from .motor import EN_VIVO, Acceso, Fuente, clasificar
 
@@ -78,6 +79,22 @@ def _probar(d: Dispositivo, clave: str, anotar) -> None:
         anotar(f"Reproducción: sin imagen. {rep.estado}: {rep.detalle}")
     rep.detener()
     rep.join(12)
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as carpeta:
+        t0 = time.monotonic()
+        e = Exportador(Fuente([], d.transporte), acceso, lambda a, b: d.url_grabacion(canal, clave, a, b),
+                       tramos, momento, momento + timedelta(seconds=20), carpeta, "prueba")
+        e.start()
+        e.join(90)
+        tardo = time.monotonic() - t0
+        if e.is_alive():
+            e.detener()
+            e.join(12)
+        if e.archivos:
+            anotar(f"Exportación de 20 s: {e.segundos:.1f} s guardados en {tardo:.1f} s, {e.formato}"
+                   f"{', ' + e.detalle if e.detalle else ''}")
+        else:
+            anotar(f"Exportación: sin archivo. {e.detalle or 'el equipo no envió vídeo'}")
 
 
 def _hora(web: Web) -> tuple[datetime, datetime | None]:

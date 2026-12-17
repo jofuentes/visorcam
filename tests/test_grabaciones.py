@@ -1,13 +1,14 @@
 import time
 from datetime import date, datetime, timedelta
 
+import av
 import pytest
 from conftest import esperar
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from test_interfaz import app, hasta, pausa  # noqa: F401
 
-from visorcam.grabaciones import TERMINADO, Reproductor, Tramo, Web, buscar_dia, tramo_desde, unir
+from visorcam.grabaciones import TERMINADO, Exportador, Reproductor, Tramo, Web, buscar_dia, tramo_desde, unir
 from visorcam.modelo import Config, Dispositivo
 from visorcam.motor import EN_VIVO, RECHAZADO, Acceso, Fallo, Fuente
 from visorcam.nucleo import Nucleo
@@ -194,5 +195,107 @@ def test_informe(visor, tmp_path):
     assert hasta(lambda: not t.is_alive(), 40)
     texto = destino.read_text("utf-8")
     assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
+    assert "Exportación de 20 s: " in texto and "h264 1280x720" in texto
     for secreto in ("127.0.0.1", visor.srv.clave, "NVR", "admin"):
         assert secreto not in texto
+
+
+def exportar(s, tmp_path, tramos, ini, fin, marca="hikvision", clave=None):
+    d = Dispositivo("n", marca, "127.0.0.1", s.puerto)
+    e = Exportador(Fuente([]), Acceso(), lambda a, b: d.url_grabacion(1, clave or s.clave, a, b),
+                   tramos, ini, fin, tmp_path, "Patio/1")
+    e.start()
+    return e
+
+
+def revisar(ruta):
+    """Duración en segundos, comprobando que se decodifica entero y en orden."""
+    with av.open(str(ruta)) as c:
+        v = c.streams.video[0]
+        marcas = [float(f.pts * v.time_base) for f in c.decode(v)]
+        assert marcas[0] == 0 and all(b > a for a, b in zip(marcas, marcas[1:]))
+        assert (v.codec_context.width, v.codec_context.height) == (1280, 720)
+        return marcas[-1], v.codec_context.codec_tag
+
+
+@pytest.mark.parametrize("marca,codec,tag", [("hikvision", "h264", "avc1"), ("dahua", "hevc", "hvc1")])
+def test_exporta_y_omite_huecos(servidor, tmp_path, marca, codec, tag):
+    s = servidor(codec=codec)
+    s.prisa = 4
+    tramos = [Tramo(h(8), h(8, 0, 6)), Tramo(h(10), h(11))]
+    e = exportar(s, tmp_path, tramos, h(8, 0, 2), h(10, 0, 8), marca)
+    e.join(30)
+    assert e.estado == TERMINADO and e.avance == 1 and len(s.rutas) == 2
+    assert [f.name for f in tmp_path.iterdir()] == ["Patio_1_2026-12-16_08-00-02.mp4"]
+    dura, t = revisar(e.archivos[0])
+    assert abs(dura - 12) < 0.5 and abs(e.segundos - dura) < 0.2 and t == tag
+
+
+def test_exportar_con_corte_silencio_y_cancelar(servidor, tmp_path, monkeypatch):
+    monkeypatch.setattr("visorcam.motor.ESPERA_LECTURA", 1.0)
+    s = servidor()
+    s.prisa, s.calla_al_final = 4, True
+    e = exportar(s, tmp_path, [Tramo(h(8), h(9))], h(8), h(8, 0, 30))
+    assert esperar(lambda: e.segundos > 5)
+    s.cortar()
+    e.join(40)
+    assert e.estado == TERMINADO and len(s.rutas) == 2
+    assert abs(revisar(e.archivos[0])[0] - 30) < 1
+    e = exportar(s, tmp_path / "b", [Tramo(h(8), h(9))], h(8), h(9))
+    assert esperar(lambda: e.segundos > 2) and list((tmp_path / "b").iterdir())
+    e.detener()
+    e.join(5)
+    assert not e.is_alive() and not list((tmp_path / "b").iterdir()) and e.resumen == "Exportación cancelada"
+
+
+def test_exportar_fallos(servidor, tmp_path, monkeypatch):
+    s = servidor()
+    s.prisa = 4
+    tramos = [Tramo(h(8), h(9))]
+    e = exportar(s, tmp_path, tramos, h(8), h(8, 1), clave="mala")
+    e.join(10)
+    assert s.rechazos == 1 and "permiso" in e.resumen and not list(tmp_path.iterdir())
+    estorbo = tmp_path / "archivo"
+    estorbo.write_text("x")
+    e = exportar(s, estorbo, tramos, h(8), h(8, 1))
+    e.join(10)
+    assert "No se pudo exportar: no se pudo crear" in e.resumen
+    # El equipo desaparece a medias: se conserva lo recibido.
+    e = exportar(s, tmp_path / "c", tramos, h(8), h(8, 30))
+    assert esperar(lambda: e.segundos > 4)
+    s.cerrar()
+    e.join(40)
+    assert "incompleto" in e.resumen and revisar(e.archivos[0])[0] > 3
+
+
+def test_ventana_exporta(visor, tmp_path):
+    v = visor
+    v.srv.prisa = 4
+    v._ver_grabaciones(v.nucleo.camaras(v.d.id)[0])
+    g = v.extras[0]
+    g.fecha.setDate(DIA)
+    assert hasta(lambda: g.tramos) and not g.b_inicio.isEnabled() and not g.b_exportar.isEnabled()
+    g.ir_a(h(8, 30))
+    g.alternar()
+    QTest.keyClick(g, Qt.Key.Key_I)
+    g.saltar(10)
+    g.alternar()
+    QTest.keyClick(g, Qt.Key.Key_F)
+    assert (g.inicio, g.fin) == (h(8, 30), h(8, 30, 10)) and "00:00:10" in g.fragmento.text()
+    assert g.linea.marcas == (30600, 30610)
+    g.exportar()
+    assert hasta(lambda: g.progreso.isVisible() and g.progreso.value() > 100)
+    assert g.b_exportar.text() == "Cancelar exportación"
+    assert hasta(lambda: v.nucleo.exportador is None) and "Fragmento guardado" in g.fragmento.text()
+    assert abs(revisar(next((tmp_path / "salida/Exportaciones").glob("*.mp4")))[0] - 10) < 0.5
+    g.exportar()
+    pausa(1500)
+    g.exportar()  # con una en curso, el botón cancela
+    assert v.nucleo.exportador is None and hasta(
+        lambda: len(list((tmp_path / "salida/Exportaciones").iterdir())) == 1)
+    g.ir_a(h(8, 40))
+    g.alternar()
+    g.marcar("inicio")  # posterior al fin: lo anula
+    assert g.fin is None and not g.b_exportar.isEnabled()
+    g.fecha.setDate(date(2026, 12, 15))
+    assert g.inicio is None and g.linea.marcas == (None, None)

@@ -469,9 +469,10 @@ class VentanaPrincipal(VentanaMosaico):
     # -- cierre
     def closeEvent(self, e) -> None:
         n = len(self.nucleo.grabadores)
-        if n and not preguntar(
-            self, "Salir", f"Grabaciones en curso: {n}. Se guardarán y se detendrán.", "Salir"
-        ):
+        avisos = [f"Grabaciones en curso: {n}. Se guardarán y se detendrán."] if n else []
+        if self.nucleo.exportador:
+            avisos.append("Hay un fragmento exportándose: se cancelará.")
+        if avisos and not preguntar(self, "Salir", "\n".join(avisos), "Salir"):
             e.ignore()
             return
         self.nucleo.config.ultima = {

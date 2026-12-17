@@ -168,6 +168,25 @@ grabaciones…** sobre la cámara. Funciona con Hikvision y Dahua; las cámaras 
 2. Haz clic en una hora para verla. La rueda del ratón acerca la línea hasta 10 minutos.
 3. **Espacio** reproduce o pausa, las flechas saltan 10 segundos y **Ctrl+P** guarda una captura.
 
+### Exportar un fragmento
+
+1. Ve al momento donde empieza y pulsa **Marcar inicio** (tecla **I**).
+2. Ve a donde termina y pulsa **Marcar fin** (tecla **F**). Para mayor precisión, pausa antes
+   de marcar.
+3. Pulsa **Exportar**. El vídeo queda en la carpeta **Exportaciones**; **Abrir carpeta** la muestra.
+
+- Se guarda en MP4 con la calidad original, sin recomprimir y sin audio.
+- El NVR lo envía a su ritmo: un fragmento de 10 minutos puede tardar unos 10 minutos. Mientras
+  tanto puedes seguir usando el visor, incluso con la ventana de grabaciones cerrada.
+- Se exporta uno a la vez y ocupa una sesión del NVR.
+- El vídeo puede empezar o terminar unos segundos antes o después de lo marcado. Las partes sin
+  grabación se omiten. Deja algo de margen en ambos extremos.
+- El día y la hora van en el nombre del archivo. En la imagen solo salen si la cámara los muestra.
+- Si la cámara graba en H.265 y el vídeo no se abre, usa [VLC](https://www.videolan.org/vlc/).
+- Si conviene conservarlo como prueba, guarda también el original desde el propio NVR.
+
+### Requisitos y equipos probados
+
 Requisitos en el equipo:
 
 - **Puerto web** accesible (normalmente el 80). Se cambia en **Editar**; con 443 u 8443 se usa HTTPS.
@@ -179,7 +198,7 @@ puede tardar un par de minutos en aparecer; pulsa **Actualizar**. Cada reproducc
 sesión del NVR; al pausar se libera.
 
 Probado en Windows con los NVR Hikvision DS-7616NI-I2/16P y DS-7616NI-K2.
-Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
+La exportación solo se ha probado con equipos simulados. Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
 
 Para comprobar tus equipos guardados y obtener un informe sin direcciones ni contraseñas:
 

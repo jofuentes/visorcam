@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import threading
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
-from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QImage, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QHBoxLayout, QLabel, QMainWindow, QPushButton, QTimeEdit, QVBoxLayout, QWidget,
+    QComboBox, QDateEdit, QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton, QTimeEdit,
+    QVBoxLayout, QWidget,
 )
 
 from . import motor
-from .grabaciones import TERMINADO, Reproductor, Tramo, Web, buscar_dia, tramo_desde
+from .grabaciones import TERMINADO, Reproductor, Tramo, Web, buscar_dia, tramo_desde, unir
 from .mosaico import ACENTO, FONDO, ROJO, TENUE, TEXTO
 from .nucleo import Nucleo
 
 DIA = 86400.0
 GRABADO = QColor("#3f7f9e")
+MARCA = QColor("#f2c14e")
 
 
 def hhmmss(segundos: float) -> str:
@@ -34,6 +37,7 @@ class LineaTiempo(QWidget):
         super().__init__()
         self.tramos: list[tuple[float, float]] = []
         self.cursor: float | None = None
+        self.marcas: tuple[float | None, float | None] = (None, None)  # fragmento elegido
         self.desde, self.hasta = 0.0, DIA
         self._raton: float | None = None
         self._arrastrando = False
@@ -44,6 +48,10 @@ class LineaTiempo(QWidget):
 
     def poner_tramos(self, tramos: list[tuple[float, float]]) -> None:
         self.tramos = tramos
+        self.update()
+
+    def poner_marcas(self, inicio: float | None, fin: float | None) -> None:
+        self.marcas = (inicio, fin)
         self.update()
 
     def poner_cursor(self, segundos: float | None) -> None:
@@ -108,6 +116,15 @@ class LineaTiempo(QWidget):
             if b > self.desde and a < self.hasta:
                 x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
                 p.fillRect(QRectF(x0, barra.top(), max(1.0, x1 - x0), barra.height()), GRABADO)
+        a, b = self.marcas
+        if a is not None and b is not None and b > self.desde and a < self.hasta:
+            x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
+            p.fillRect(QRectF(x0, barra.top(), max(1.0, x1 - x0), barra.height()), QColor(242, 193, 78, 110))
+        for s, lado in ((a, 1), (b, -1)):
+            if s is not None and self.desde <= s <= self.hasta:
+                x = self._x(s)
+                p.fillRect(QRectF(x - 1, barra.top() - 2, 2, barra.height() + 4), MARCA)
+                p.fillRect(QRectF(min(x, x + 6 * lado), barra.top() - 2, 6, 3), MARCA)
         por_segundo = self.width() / (self.hasta - self.desde)
         paso = next((s for s in (60, 300, 600, 1800, 3600, 7200, 10800, 21600) if s * por_segundo >= 52), 21600)
         s = -(-self.desde // paso) * paso
@@ -176,6 +193,8 @@ class VentanaGrabaciones(QMainWindow):
         self.clave = clave
         self.tramos: list[Tramo] = []
         self.posicion: datetime | None = None
+        self.inicio: datetime | None = None
+        self.fin: datetime | None = None
         self.rep: Reproductor | None = None
         self._busqueda: list | None = None  # la búsqueda en curso deja aquí su resultado
         # Agrupa pulsaciones seguidas: cada salto abre una sesión en el NVR.
@@ -183,6 +202,7 @@ class VentanaGrabaciones(QMainWindow):
         self._crear()
         self._llenar_camaras()
         nucleo.aviso.connect(self._avisar)
+        nucleo.exportacion_terminada.connect(self._exportacion_terminada)
         nucleo.dispositivos_cambiados.connect(self._llenar_camaras)
         nucleo.dispositivo_reiniciado.connect(self._dispositivo_reiniciado)
         self._reloj = QTimer(self, interval=16, timeout=self._tick)
@@ -226,6 +246,21 @@ class VentanaGrabaciones(QMainWindow):
         for w in (self.ir, self.b_ir, self._boton("Ver 24 h", self.linea.ver_todo), self.b_captura):
             abajo.addWidget(w)
 
+        self.b_inicio = self._boton("Marcar inicio", lambda: self.marcar("inicio"), "I")
+        self.b_fin = self._boton("Marcar fin", lambda: self.marcar("fin"), "F")
+        self.b_quitar = self._boton("Quitar marcas", self.quitar_marcas)
+        self.b_exportar = self._boton("Exportar", self.exportar, "Guarda el fragmento marcado como vídeo MP4")
+        self.fragmento = QLabel()
+        self.fragmento.setMinimumWidth(1)  # un texto largo no debe ensanchar la ventana
+        self.fragmento.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.progreso = QProgressBar(maximum=1000, visible=False, maximumWidth=200)
+        pie = QHBoxLayout()
+        for w in (self.b_inicio, self.b_fin, self.b_quitar):
+            pie.addWidget(w)
+        pie.addWidget(self.fragmento, 1)
+        for w in (self.progreso, self._boton("Abrir carpeta", self._abrir_carpeta), self.b_exportar):
+            pie.addWidget(w)
+
         centro = QWidget()
         caja = QVBoxLayout(centro)
         caja.setContentsMargins(8, 8, 8, 4)
@@ -233,10 +268,12 @@ class VentanaGrabaciones(QMainWindow):
         caja.addWidget(self.pantalla, 1)
         caja.addWidget(self.linea)
         caja.addLayout(abajo)
+        caja.addLayout(pie)
         self.setCentralWidget(centro)
         self.statusBar()
         for tecla, f in (("Space", self.alternar), ("Left", lambda: self.saltar(-10)),
-                         ("Right", lambda: self.saltar(10)), ("Ctrl+P", self._capturar)):
+                         ("Right", lambda: self.saltar(10)), ("Ctrl+P", self._capturar),
+                         ("I", lambda: self.marcar("inicio")), ("F", lambda: self.marcar("fin"))):
             a = QAction(self, shortcut=QKeySequence(tecla))
             a.triggered.connect(f)
             self.addAction(a)
@@ -278,6 +315,8 @@ class VentanaGrabaciones(QMainWindow):
         """Otra cámara u otro día, conservando la hora que se estaba viendo."""
         hora = self.posicion.time() if self.posicion else None
         self.clave, self.dia = clave or self.clave, dia or self.dia
+        if dia:
+            self.quitar_marcas()
         if clave:
             self.setWindowTitle(f"Grabaciones · {self.nucleo.config.nombre_camara(clave)}")
         self.posicion = datetime.combine(self.dia, hora) if hora else None
@@ -371,6 +410,60 @@ class VentanaGrabaciones(QMainWindow):
         if self.rep:
             self.nucleo.capturar(self.clave, self.rep, self.rep.posicion)
 
+    # -- exportación
+    def marcar(self, cual: str) -> None:
+        actual = self.rep.posicion if self.rep else self.posicion
+        if not actual:
+            return
+        setattr(self, cual, actual.replace(microsecond=0))
+        if self.inicio and self.fin and self.fin <= self.inicio:
+            setattr(self, "fin" if cual == "inicio" else "inicio", None)
+            self._avisar("El fin debe ser posterior al inicio: marca de nuevo el otro extremo")
+        self._mostrar_marcas()
+
+    def quitar_marcas(self) -> None:
+        self.inicio = self.fin = None
+        self._mostrar_marcas()
+
+    def _mostrar_marcas(self) -> None:
+        base = self._medianoche()
+        self.linea.poner_marcas(*((m - base).total_seconds() if m else None for m in (self.inicio, self.fin)))
+        textos = [f"{n} {m:%H:%M:%S}" for n, m in (("Inicio", self.inicio), ("Fin", self.fin)) if m]
+        if self.inicio and self.fin:
+            textos.append(f"Duración {hhmmss((self.fin - self.inicio).total_seconds())}")
+        self._anotar("   ".join(textos))
+        self._botones()
+
+    def _anotar(self, texto: str) -> None:
+        self.fragmento.setText(texto)
+        self.fragmento.setToolTip(texto)
+
+    def exportar(self) -> None:
+        if self.nucleo.exportador:
+            self.nucleo.cancelar_exportacion()
+            return
+        if not (self.inicio and self.fin):
+            return
+        if not unir(self.tramos, self.inicio, self.fin):
+            self._avisar("No hay nada grabado entre esas dos horas")
+            return
+        self.nucleo.exportar(self.clave, self.tramos, self.inicio, self.fin)
+        self._avisar("Exportando al ritmo del NVR: puede tardar lo que dura el fragmento. Puedes seguir usando el visor")
+        self._botones()
+
+    def _exportacion_terminada(self, texto: str) -> None:
+        self._anotar(texto)
+        self._botones()
+
+    def _abrir_carpeta(self) -> None:
+        carpeta = Path(self.nucleo.config.ajustes["carpeta"]) / "Exportaciones"
+        try:
+            carpeta.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            self._avisar(f"No se puede crear la carpeta {carpeta}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(carpeta)))
+
     def _botones(self) -> None:
         hay = bool(self.tramos)
         self.b_play.setText("Pausar" if self.rep or self._salto.isActive() else "Reproducir")
@@ -379,10 +472,22 @@ class VentanaGrabaciones(QMainWindow):
             b.setEnabled(hay and self.posicion is not None)
         self.b_ir.setEnabled(hay)
         self.b_captura.setEnabled(self.rep is not None)
+        self.b_inicio.setEnabled(hay and self.posicion is not None)
+        self.b_fin.setEnabled(hay and self.posicion is not None)
+        self.b_quitar.setEnabled(bool(self.inicio or self.fin))
+        exportando = self.nucleo.exportador is not None
+        self.b_exportar.setText("Cancelar exportación" if exportando else "Exportar")
+        self.b_exportar.setEnabled(exportando or bool(hay and self.inicio and self.fin))
 
     def _tick(self) -> None:
         if self._busqueda:
             self._recoger_busqueda()
+        e = self.nucleo.exportador
+        if self.progreso.isHidden() == (e is not None):  # pudo empezar en otra ventana
+            self.progreso.setVisible(e is not None)
+            self._botones()
+        if e:
+            self.progreso.setValue(round(e.avance * 1000))
         r = self.rep
         if r:
             dpr = self.devicePixelRatioF()

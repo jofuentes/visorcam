@@ -10,6 +10,7 @@ import http.client
 import os
 import re
 import ssl
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -29,12 +30,18 @@ from .motor import (
 )
 
 TERMINADO = "terminado"
+ESPERANDO = "esperando"  # esta cámara no grabó a la hora del reloj común
 ESPERA_WEB = 10.0
 HUECO_MIN = timedelta(seconds=5)  # los archivos consecutivos dejan huecos de 1 o 2 segundos
 MARGEN_FIN = timedelta(seconds=10)
 # El vídeo empieza en el fotograma clave cercano a la hora pedida, no en ella: la
 # posición calculada puede diferir de la real en lo que dura un grupo de imágenes.
 MARGEN_CLAVE = timedelta(seconds=5)
+# Con varias cámaras, cada una se pide con esta ventaja sobre el reloj común: cubre lo
+# que tarda el NVR en enviar la primera imagen (hasta unos 4,5 s en los equipos probados).
+ADELANTO = timedelta(seconds=6)
+RETRASO_MAX = 1.5  # segundos que una cámara puede ir por detrás del reloj común
+ESPERA_SINCRO = 6.0  # no se espera más a la cámara más lenta para arrancar
 
 
 @dataclass(frozen=True)
@@ -258,6 +265,56 @@ def _buscar_dahua(web: Web, canal: int, desde: datetime, hasta: datetime) -> lis
 
 
 # --------------------------------------------------------- reproducción
+class Sincronia:
+    """Reloj común de varias reproducciones.
+
+    Arranca cuando todas tienen su primera imagen, o cuando el NVR tarda demasiado
+    con alguna. Desde ahí avanza en tiempo real y cada reproductor muestra sus
+    imágenes cuando el reloj llega a su hora.
+    """
+
+    def __init__(self, momento: datetime, esperados: int):
+        self.momento, self.esperados = momento, esperados
+        self.creada = time.monotonic()
+        self._t0: float | None = None
+        self._primero: float | None = None
+        self._listos: set[int] = set()
+        self._cerrojo = threading.Lock()
+
+    @property
+    def en_marcha(self) -> bool:
+        return self._t0 is not None
+
+    def ahora(self) -> datetime | None:
+        with self._cerrojo:
+            if self._t0 is None:
+                return None
+            return self.momento + timedelta(seconds=time.monotonic() - self._t0)
+
+    def listo(self, quien) -> None:
+        with self._cerrojo:
+            self._listos.add(id(quien))
+            self._primero = self._primero or time.monotonic()
+            if self._t0 is None and len(self._listos) >= self.esperados:
+                self._t0 = time.monotonic()
+
+    def saltar(self, momento: datetime) -> None:
+        with self._cerrojo:
+            self.momento, self._t0 = momento, time.monotonic()
+
+    def revisar(self) -> None:
+        """Lo llama la interfaz: no espera indefinidamente a una cámara lenta."""
+        with self._cerrojo:
+            if self._t0 is None:
+                ahora = time.monotonic()
+                if (self._primero and ahora - self._primero > ESPERA_SINCRO) or ahora - self.creada > 15:
+                    self._t0 = ahora
+
+
+class _Resincronizar(Exception):
+    pass
+
+
 class Reproductor(Flujo):
     """Reproduce desde un momento, a velocidad normal y saltando los huecos.
 
@@ -266,22 +323,41 @@ class Reproductor(Flujo):
     """
 
     def __init__(self, fuente: Fuente, acceso: Acceso, url: Callable[[datetime, datetime], str],
-                 tramos: list[Tramo], momento: datetime):
+                 tramos: list[Tramo], momento: datetime, sincro: Sincronia | None = None):
         super().__init__(fuente, acceso)
         self._url = url
         self._tramos = tramos
         self._tramo: Tramo | None = None
         self.posicion = momento
+        self.sincro = sincro
+        self.espera_hasta: datetime | None = None  # próxima grabación, si está en ESPERANDO
+        self._resincros = 0
+        self._mostrado = False
 
     def run(self) -> None:
+        try:
+            self._reproducir()
+        finally:
+            if self.sincro:
+                self.sincro.listo(self)  # una cámara que falla no frena a las demás
+
+    def _reproducir(self) -> None:
         fallidos = 0
         while not self._fin.is_set():
             self._tramo = tramo_desde(self._tramos, self.posicion)
             if self._tramo is None:
                 self.estado = TERMINADO
                 return
+            if self.sincro:
+                if not self._esperar_tramo():
+                    break
+                ahora = self.sincro.ahora()
+                if ahora is not None and ahora + ADELANTO > self.posicion:
+                    self.posicion = ahora + ADELANTO
+                    if self.posicion >= self._tramo.fin:
+                        continue
             partida = self.posicion = max(self.posicion, self._tramo.inicio)
-            cont, fallo = None, None
+            cont, fallo, resincronizar = None, None, False
             try:
                 cont = self._conectar()
                 for _ in self._procesar(cont):
@@ -289,6 +365,8 @@ class Reproductor(Flujo):
                         break
             except _Detenido:
                 break
+            except _Resincronizar:
+                resincronizar = True
             except Exception as e:
                 fallo = clasificar(e)
             finally:
@@ -299,6 +377,9 @@ class Reproductor(Flujo):
                         pass
             if self._fin.is_set():
                 break
+            if resincronizar:
+                fallidos = 0
+                continue
             if fallo and fallo.tipo == "auth":
                 self.acceso.sin_grabaciones = True
                 self.detalle, self.estado = "El usuario no tiene permiso de reproducción", RECHAZADO
@@ -326,8 +407,23 @@ class Reproductor(Flujo):
             return "El equipo rechazó la reproducción (¿demasiadas a la vez?)"
         return str(fallo)
 
+    def _esperar_tramo(self) -> bool:
+        """Sin conexión mientras el reloj común no llegue a la próxima grabación."""
+        s, inicio = self.sincro, self._tramo.inicio
+        if inicio - (s.ahora() or s.momento) <= ADELANTO:
+            return True
+        self.estado, self.espera_hasta = ESPERANDO, inicio
+        s.listo(self)
+        while not self._fin.wait(0.1):
+            ahora = s.ahora()
+            if ahora is not None and inicio - ahora <= ADELANTO:
+                break
+        self.espera_hasta = None
+        return not self._fin.is_set()
+
     def _conectar(self):
         self.estado = CONECTANDO
+        self._mostrado = False
         self.fuente.urls = [self._url(self.posicion, self._tramo.fin)]
         return super()._conectar()
 
@@ -354,6 +450,12 @@ class Reproductor(Flujo):
                         if not 0 <= delta < 10:  # salto de marcas, no de tiempo real
                             delta = 0.04
                     ultimo = t
+                if self.sincro:
+                    self.posicion += timedelta(seconds=delta)
+                    if self._al_compas(frame):
+                        return
+                    self._publicar(frame)
+                    continue
                 reloj += delta
                 # Algunos equipos envían más rápido que la realidad: aquí se frena.
                 espera = reloj - time.monotonic()
@@ -365,6 +467,29 @@ class Reproductor(Flujo):
                 self.posicion += timedelta(seconds=delta)
                 self._publicar(frame)
             yield
+
+
+    def _al_compas(self, frame) -> bool:
+        """Espera a que el reloj común llegue a este fotograma. True si se detuvo."""
+        s = self.sincro
+        if not self._mostrado:
+            self._mostrado = True
+            if s.ahora() is None:  # la primera imagen se ve ya, quieta hasta arrancar
+                self._publicar(frame)
+                s.listo(self)
+        while True:
+            ahora = s.ahora()
+            if ahora is not None and ahora >= self.posicion:
+                break
+            falta = 0.05 if ahora is None else (self.posicion - ahora).total_seconds()
+            if self._fin.wait(min(max(falta, 0.002), 0.1)):
+                return True
+        if (ahora - self.posicion).total_seconds() > RETRASO_MAX and s.esperados > 1 and self._resincros < 3:
+            # El NVR la envía tarde: se pide de nuevo un poco por delante del reloj.
+            self._resincros += 1
+            self.posicion = ahora
+            raise _Resincronizar
+        return False
 
 
 # ---------------------------------------------------------- exportación

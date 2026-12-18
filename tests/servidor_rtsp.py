@@ -55,6 +55,7 @@ class Servidor(socketserver.ThreadingTCPServer):
         self.sin_substream = False
         self.prisa = 1  # velocidad a la que envía las grabaciones
         self.calla_al_final = False  # al acabar deja de enviar sin cerrar
+        self.demora: dict[int, float] = {}  # canal -> segundos que tarda en empezar, una vez
         self._videos = {}
         self._cerrojo = threading.Lock()
         super().__init__(("127.0.0.1", puerto), _Sesion)
@@ -144,6 +145,7 @@ class _Sesion(socketserver.StreamRequestHandler):
             elif metodo == "SETUP":
                 self.responder(cseq, cab=["Transport: RTP/AVP/TCP;unicast;interleaved=0-1", "Session: 1"])
             elif metodo == "PLAY":
+                time.sleep(self.server.demora.pop(cam[0], 0))
                 self.responder(cseq, cab=["Session: 1"])
                 self.emitir(video, cam[2])
                 return

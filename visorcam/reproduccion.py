@@ -1,26 +1,31 @@
-"""Ventana para ver lo grabado en el NVR: calendario, línea de tiempo y vídeo."""
+"""Ventana para ver lo grabado en el NVR: calendario, línea de tiempo y vídeo de hasta 4 cámaras."""
 
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QImage, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QHBoxLayout, QLabel, QMainWindow, QProgressBar, QPushButton, QTimeEdit,
+    QComboBox, QDateEdit, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QProgressBar, QPushButton, QTimeEdit,
     QVBoxLayout, QWidget,
 )
 
 from . import motor
-from .grabaciones import TERMINADO, Reproductor, Tramo, Web, buscar_dia, tramo_desde, unir
+from .grabaciones import (
+    ADELANTO, ESPERANDO, TERMINADO, Reproductor, Sincronia, Tramo, Web, buscar_dia, tramo_desde, unir,
+)
 from .mosaico import ACENTO, FONDO, ROJO, TENUE, TEXTO
 from .nucleo import Nucleo
 
 DIA = 86400.0
 GRABADO = QColor("#3f7f9e")
 MARCA = QColor("#f2c14e")
+OTRO_CARRIL = QColor("#2b566b")
+MAX_VISTAS = 4
 
 
 def hhmmss(segundos: float) -> str:
@@ -35,7 +40,8 @@ class LineaTiempo(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.tramos: list[tuple[float, float]] = []
+        self.carriles: list[list[tuple[float, float]]] = []  # uno por cámara
+        self.carril = 0
         self.cursor: float | None = None
         self.marcas: tuple[float | None, float | None] = (None, None)  # fragmento elegido
         self.desde, self.hasta = 0.0, DIA
@@ -46,8 +52,8 @@ class LineaTiempo(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Clic: ir a esa hora · Rueda: acercar o alejar")
 
-    def poner_tramos(self, tramos: list[tuple[float, float]]) -> None:
-        self.tramos = tramos
+    def poner_tramos(self, carriles: list[list[tuple[float, float]]], elegido: int = 0) -> None:
+        self.carriles, self.carril = carriles, elegido
         self.update()
 
     def poner_marcas(self, inicio: float | None, fin: float | None) -> None:
@@ -112,10 +118,14 @@ class LineaTiempo(QWidget):
         p.fillRect(self.rect(), FONDO)
         barra = QRectF(0, 24, self.width(), 20)
         p.fillRect(barra, QColor("#20262b"))
-        for a, b in self.tramos:
-            if b > self.desde and a < self.hasta:
-                x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
-                p.fillRect(QRectF(x0, barra.top(), max(1.0, x1 - x0), barra.height()), GRABADO)
+        alto = barra.height() / max(1, len(self.carriles))
+        for i, tramos in enumerate(self.carriles):
+            color = GRABADO if i == self.carril else OTRO_CARRIL
+            y = barra.top() + i * alto
+            for a, b in tramos:
+                if b > self.desde and a < self.hasta:
+                    x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
+                    p.fillRect(QRectF(x0, y, max(1.0, x1 - x0), alto - (len(self.carriles) > 1)), color)
         a, b = self.marcas
         if a is not None and b is not None and b > self.desde and a < self.hasta:
             x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
@@ -154,9 +164,13 @@ class LineaTiempo(QWidget):
 
 
 class Pantalla(QWidget):
+    pulsada = Signal()
+
     def __init__(self):
         super().__init__()
         self.imagen: QImage | None = None
+        self.titulo = ""
+        self.marcada = False
         self.proporcion = 0.0
         self.texto, self.error = "", False
         self.setMinimumSize(320, 180)
@@ -167,9 +181,24 @@ class Pantalla(QWidget):
             self.texto, self.error = texto, error
             self.update()
 
+    def mousePressEvent(self, e) -> None:
+        self.pulsada.emit()
+        super().mousePressEvent(e)
+
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), FONDO)
+        self._pintar(p)
+        if self.titulo:
+            ancho = min(p.fontMetrics().horizontalAdvance(self.titulo) + 16, self.width())
+            p.fillRect(QRectF(0, 0, ancho, 22), QColor(0, 0, 0, 160))
+            p.setPen(TEXTO)
+            p.drawText(QRectF(8, 0, ancho - 8, 22), Qt.AlignmentFlag.AlignVCenter, self.titulo)
+        if self.marcada:
+            p.setPen(QPen(ACENTO, 2))
+            p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+
+    def _pintar(self, p: QPainter) -> None:
         if self.imagen is not None:
             prop = self.proporcion or self.imagen.width() / self.imagen.height()
             ancho = min(self.width(), self.height() * prop)
@@ -184,23 +213,36 @@ class Pantalla(QWidget):
                        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.texto)
 
 
+@dataclass(eq=False)
+class Vista:
+    """Una cámara de la ventana: su pantalla, lo que grabó ese día y su reproductor."""
+
+    clave: str
+    pantalla: Pantalla
+    tramos: list[Tramo] = field(default_factory=list)
+    rep: Reproductor | None = None
+    busqueda: list | None = None  # la búsqueda en curso deja aquí su resultado
+
+
 class VentanaGrabaciones(QMainWindow):
+    """Lo grabado de hasta cuatro cámaras, todas a la misma hora."""
+
     def __init__(self, nucleo: Nucleo, clave: str, dia: date | None = None):
         super().__init__()
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.nucleo = nucleo
         self.dia = dia or date.today()
-        self.clave = clave
-        self.tramos: list[Tramo] = []
+        self.vistas: list[Vista] = []
+        self.sel: Vista | None = None
+        self.todos: list[Tramo] = []  # lo grabado por alguna de las cámaras
         self.posicion: datetime | None = None
         self.inicio: datetime | None = None
         self.fin: datetime | None = None
-        self.rep: Reproductor | None = None
-        self._busqueda: list | None = None  # la búsqueda en curso deja aquí su resultado
+        self.sincro: Sincronia | None = None
+        self._seguir = False  # reanudar cuando acaben las búsquedas
         # Agrupa pulsaciones seguidas: cada salto abre una sesión en el NVR.
         self._salto = QTimer(self, singleShot=True, interval=300, timeout=self._abrir)
         self._crear()
-        self._llenar_camaras()
         nucleo.aviso.connect(self._avisar)
         nucleo.exportacion_terminada.connect(self._exportacion_terminada)
         nucleo.dispositivos_cambiados.connect(self._llenar_camaras)
@@ -209,16 +251,45 @@ class VentanaGrabaciones(QMainWindow):
         self._reloj.setTimerType(Qt.TimerType.PreciseTimer)
         self._reloj.start()
         self.resize(1000, 680)
-        self.buscar()
+        self.agregar(clave)
+
+    # Atajos a la cámara elegida.
+    @property
+    def clave(self) -> str:
+        return self.sel.clave
+
+    @property
+    def tramos(self) -> list[Tramo]:
+        return self.sel.tramos
+
+    @property
+    def rep(self) -> Reproductor | None:
+        return self.sel.rep
+
+    @property
+    def pantalla(self) -> Pantalla:
+        return self.sel.pantalla
+
+    @property
+    def _busqueda(self) -> bool | None:
+        return True if any(v.busqueda is not None for v in self.vistas) else None
+
+    @property
+    def reproduciendo(self) -> bool:
+        return self.sincro is not None or self._salto.isActive()
 
     def _crear(self) -> None:
-        self.camara = QComboBox(minimumWidth=220)
+        self.camara = QComboBox(minimumWidth=220, toolTip="Cámara del recuadro seleccionado")
         self.camara.activated.connect(lambda _i: self.cambiar(clave=self.camara.currentData()))
         self.fecha = QDateEdit(QDate(self.dia), calendarPopup=True, displayFormat="dd/MM/yyyy")
         self.fecha.setKeyboardTracking(False)
         self.fecha.dateChanged.connect(lambda d: self.cambiar(dia=d.toPython()))
+        self.b_agregar = self._boton("Añadir cámara", self._menu_agregar,
+                                     f"Ver otra cámara a la misma hora (hasta {MAX_VISTAS})")
+        self.b_retirar = self._boton("Quitar cámara", lambda: self.retirar(self.sel))
         arriba = QHBoxLayout()
-        arriba.addWidget(self.camara)
+        for w in (self.camara, self.b_agregar, self.b_retirar):
+            arriba.addWidget(w)
         arriba.addSpacing(12)
         arriba.addWidget(self._boton("Día anterior", lambda: self.fecha.setDate(self.fecha.date().addDays(-1))))
         arriba.addWidget(self.fecha)
@@ -226,7 +297,10 @@ class VentanaGrabaciones(QMainWindow):
         arriba.addWidget(self._boton("Actualizar", self.buscar, "Volver a consultar lo grabado"))
         arriba.addStretch()
 
-        self.pantalla = Pantalla()
+        self.cuadro = QWidget()
+        self.rejilla = QGridLayout(self.cuadro)
+        self.rejilla.setContentsMargins(0, 0, 0, 0)
+        self.rejilla.setSpacing(4)
         self.linea = LineaTiempo()
         self.linea.elegido.connect(lambda s: self.ir_a(self._medianoche() + timedelta(seconds=int(s))))
 
@@ -236,7 +310,7 @@ class VentanaGrabaciones(QMainWindow):
         self.hora.setStyleSheet("font-size: 18px; padding: 0 10px;")
         self.ir = QTimeEdit(displayFormat="HH:mm:ss", buttonSymbols=QTimeEdit.ButtonSymbols.NoButtons)
         self.b_ir = self._boton("Ir a la hora", self._ir_a_hora)
-        self.b_captura = self._boton("Capturar", self._capturar)
+        self.b_captura = self._boton("Capturar", self._capturar, "Imagen de la cámara seleccionada")
         abajo = QHBoxLayout()
         self.b_saltos = [self._boton(t, lambda s=s: self.saltar(s)) for t, s in
                          (("−1 min", -60), ("−10 s", -10), ("+10 s", 10), ("+1 min", 60))]
@@ -249,7 +323,8 @@ class VentanaGrabaciones(QMainWindow):
         self.b_inicio = self._boton("Marcar inicio", lambda: self.marcar("inicio"), "I")
         self.b_fin = self._boton("Marcar fin", lambda: self.marcar("fin"), "F")
         self.b_quitar = self._boton("Quitar marcas", self.quitar_marcas)
-        self.b_exportar = self._boton("Exportar", self.exportar, "Guarda el fragmento marcado como vídeo MP4")
+        self.b_exportar = self._boton("Exportar", self.exportar,
+                                      "Guarda como vídeo MP4 el fragmento marcado de la cámara seleccionada")
         self.fragmento = QLabel()
         self.fragmento.setMinimumWidth(1)  # un texto largo no debe ensanchar la ventana
         self.fragmento.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -265,7 +340,7 @@ class VentanaGrabaciones(QMainWindow):
         caja = QVBoxLayout(centro)
         caja.setContentsMargins(8, 8, 8, 4)
         caja.addLayout(arriba)
-        caja.addWidget(self.pantalla, 1)
+        caja.addWidget(self.cuadro, 1)
         caja.addWidget(self.linea)
         caja.addLayout(abajo)
         caja.addLayout(pie)
@@ -291,117 +366,225 @@ class VentanaGrabaciones(QMainWindow):
     def _medianoche(self) -> datetime:
         return datetime(self.dia.year, self.dia.month, self.dia.day)
 
-    # -- cámara y día
+    # -- cámaras
     def _llenar_camaras(self) -> None:
         cfg = self.nucleo.config
         self.camara.clear()
-        for d in sorted(cfg.dispositivos.values(), key=lambda d: d.nombre.casefold()):
-            if d.tiene_grabaciones:
-                for k in self.nucleo.camaras(d.id):
-                    self.camara.addItem(cfg.nombre_camara(k), k)
+        for k in self._disponibles():
+            self.camara.addItem(cfg.nombre_camara(k), k)
+        self._rotular()
+
+    def _disponibles(self) -> list[str]:
+        cfg = self.nucleo.config
+        return [k for d in sorted(cfg.dispositivos.values(), key=lambda d: d.nombre.casefold())
+                if d.tiene_grabaciones for k in self.nucleo.camaras(d.id)]
+
+    def _rotular(self) -> None:
+        if not self.sel:
+            return
+        cfg = self.nucleo.config
         self.camara.setCurrentIndex(self.camara.findData(self.clave))
-        self.setWindowTitle(f"Grabaciones · {cfg.nombre_camara(self.clave)}")
+        self.setWindowTitle(f"Grabaciones · {' · '.join(cfg.nombre_camara(v.clave) for v in self.vistas)}")
+        varias = len(self.vistas) > 1
+        for v in self.vistas:
+            v.pantalla.titulo = cfg.nombre_camara(v.clave) if varias else ""
+            v.pantalla.marcada = varias and v is self.sel
+            v.pantalla.update()
+
+    def _menu_agregar(self) -> None:
+        cfg, usadas = self.nucleo.config, {v.clave for v in self.vistas}
+        menu = QMenu(self)
+        for k in self._disponibles():
+            if k not in usadas:
+                menu.addAction(cfg.nombre_camara(k), lambda k=k: self.agregar(k))
+        menu.exec(self.b_agregar.mapToGlobal(self.b_agregar.rect().bottomLeft()))
+
+    def agregar(self, clave: str) -> None:
+        if len(self.vistas) >= MAX_VISTAS or any(v.clave == clave for v in self.vistas):
+            return
+        v = Vista(clave, Pantalla())
+        v.pantalla.pulsada.connect(lambda v=v: self.seleccionar(v))
+        self.vistas.append(v)
+        self.sel = v
+        self._colocar()
+        self._llenar_camaras()
+        self._buscar([v])
+
+    def retirar(self, v: Vista) -> None:
+        if len(self.vistas) < 2:
+            return
+        if v.rep:
+            v.rep.detener()
+        self.vistas.remove(v)
+        v.pantalla.deleteLater()
+        if self.sel is v:
+            self.sel = self.vistas[0]
+        self._colocar()
+        self._rotular()
+        self._unir()
+
+    def seleccionar(self, v: Vista) -> None:
+        self.sel = v
+        self._rotular()
+        self._mostrar_tramos()
+        self._botones()
+
+    def _colocar(self) -> None:
+        for v in self.vistas:
+            self.rejilla.removeWidget(v.pantalla)
+        columnas = 1 if len(self.vistas) == 1 else 2
+        for i, v in enumerate(self.vistas):
+            self.rejilla.addWidget(v.pantalla, i // columnas, i % columnas)
+        for i in range(2):
+            self.rejilla.setRowStretch(i, 1 if i <= (len(self.vistas) - 1) // columnas else 0)
+            self.rejilla.setColumnStretch(i, 1 if i < columnas else 0)
 
     def _dispositivo_reiniciado(self, disp_id: str) -> None:
-        if self.clave.split("/")[0] != disp_id:
-            return
-        cam = self.nucleo.config.camara(self.clave)
-        if cam and cam[0].tiene_grabaciones:
+        afectadas = [v for v in self.vistas if v.clave.split("/")[0] == disp_id]
+        for v in afectadas:
+            cam = self.nucleo.config.camara(v.clave)
+            if not (cam and cam[0].tiene_grabaciones):
+                if len(self.vistas) == 1:
+                    self.close()
+                    return
+                self.retirar(v)
+        if any(v in self.vistas for v in afectadas):
             self.buscar()
-        else:
-            self.close()
 
     def cambiar(self, clave: str | None = None, dia: date | None = None) -> None:
-        """Otra cámara u otro día, conservando la hora que se estaba viendo."""
-        hora = self.posicion.time() if self.posicion else None
-        self.clave, self.dia = clave or self.clave, dia or self.dia
-        if dia:
+        """Otra cámara en el recuadro elegido u otro día, conservando la hora."""
+        if clave and clave != self.clave:
+            otra = next((v for v in self.vistas if v.clave == clave), None)
+            if otra:  # ya está a la vista: solo se elige
+                self.seleccionar(otra)
+                return
+            self._seguir = self._seguir or self.reproduciendo
+            if self.sel.rep:
+                self.sel.rep.detener()
+                self.sel.rep = None
+            self.sel.clave = clave
+            self.sel.pantalla.imagen = None
+            self._rotular()
+            self._buscar([self.sel])
+        if dia and dia != self.dia:
+            self.dia = dia
             self.quitar_marcas()
-        if clave:
-            self.setWindowTitle(f"Grabaciones · {self.nucleo.config.nombre_camara(clave)}")
-        self.posicion = datetime.combine(self.dia, hora) if hora else None
-        self.pantalla.imagen = None
-        self.buscar()
+            if self.posicion:
+                self.posicion = datetime.combine(dia, self.posicion.time())
+            for v in self.vistas:
+                v.pantalla.imagen = None
+            self.buscar()
 
     def buscar(self) -> None:
+        self._buscar(self.vistas)
+
+    def _buscar(self, vistas: list[Vista]) -> None:
         """Consulta al equipo en otro hilo; `_tick` recoge el resultado."""
-        self._parar()
-        self.tramos = []
-        self.linea.poner_tramos([])
-        self._busqueda = resultado = []
-        disp, canal = self.nucleo.config.camara(self.clave)
-        web = Web(disp, self.nucleo.config.clave(disp.id), self.nucleo.acceso(disp))
-        dia = self.dia
+        self._seguir = self._seguir or self.reproduciendo
+        if len(vistas) == len(self.vistas):
+            self._parar()
+        for v in vistas:
+            v.tramos = []
+            v.busqueda = resultado = []
+            disp, canal = self.nucleo.config.camara(v.clave)
+            web = Web(disp, self.nucleo.config.clave(disp.id), self.nucleo.acceso(disp))
 
-        def trabajo():
-            try:
-                resultado.append(buscar_dia(web, canal, dia))
-            except Exception as e:
-                resultado.append(motor.clasificar(e))
+            def trabajo(web=web, canal=canal, dia=self.dia, resultado=resultado):
+                try:
+                    resultado.append(buscar_dia(web, canal, dia))
+                except Exception as e:
+                    resultado.append(motor.clasificar(e))
 
-        threading.Thread(target=trabajo, daemon=True).start()
-        self.pantalla.mensaje("Buscando grabaciones…")
-        self._botones()
+            threading.Thread(target=trabajo, daemon=True).start()
+            v.pantalla.mensaje("Buscando grabaciones…")
+        self._unir()
 
-    def _recoger_busqueda(self) -> None:
-        r, self._busqueda = self._busqueda[0], None
-        if isinstance(r, motor.Fallo):
-            self.pantalla.mensaje(str(r), True)
-        elif not r:
-            self.pantalla.mensaje("No hay grabaciones de esta cámara en ese día")
-        else:
-            self.tramos, base = r, self._medianoche()
-            self.linea.poner_tramos(
-                [((t.inicio - base).total_seconds(), (t.fin - base).total_seconds()) for t in r])
-            if self.posicion:
-                self.pantalla.mensaje("En pausa")
+    def _recoger_busquedas(self) -> None:
+        for v in self.vistas:
+            if not v.busqueda:
+                continue
+            r, v.busqueda = v.busqueda[0], None
+            if isinstance(r, motor.Fallo):
+                v.pantalla.mensaje(str(r), True)
+            elif not r:
+                v.pantalla.mensaje("No hay grabaciones de esta cámara en ese día")
             else:
-                self.pantalla.mensaje("Elige una hora en la línea de tiempo")
+                v.tramos = r
+                v.pantalla.mensaje("En pausa" if self.posicion else "Elige una hora en la línea de tiempo")
+            self._unir()
+        if self._seguir and self._busqueda is None:
+            self._seguir = False
+            if self.posicion and tramo_desde(self.todos, self.posicion):
+                self.ir_a(self.posicion)
+
+    def _unir(self) -> None:
+        base = self._medianoche()
+        self.todos = unir([t for v in self.vistas for t in v.tramos], base, base + timedelta(days=1))
+        self._mostrar_tramos()
         self._botones()
+
+    def _mostrar_tramos(self) -> None:
+        base = self._medianoche()
+        self.linea.poner_tramos(
+            [[((t.inicio - base).total_seconds(), (t.fin - base).total_seconds()) for t in v.tramos]
+             for v in self.vistas], self.vistas.index(self.sel) if self.sel in self.vistas else 0)
 
     # -- reproducción
     def _parar(self) -> None:
         self._salto.stop()
-        if self.rep:
-            self.rep.detener()
-            self.posicion = self.rep.posicion
-            self.rep = None
+        if self.sincro:
+            self.posicion = self.sincro.ahora() or self.sincro.momento
+            self.sincro = None
+        for v in self.vistas:
+            if v.rep:
+                v.rep.detener()
+                v.rep = None
 
     def ir_a(self, momento: datetime) -> None:
-        if not self.tramos:
+        if not self.todos:
             return
         self._parar()
         base = self._medianoche()
         momento = min(max(momento, base), base + timedelta(seconds=DIA - 1))
-        tramo = tramo_desde(self.tramos, momento)
+        tramo = tramo_desde(self.todos, momento)
         if tramo is None:
             self._avisar("No hay nada grabado después de esa hora")
             # Cerca del final del último tramo, para no dejar la ventana sin nada que ver.
-            momento = max(self.tramos[-1].inicio, self.tramos[-1].fin - timedelta(seconds=30))
+            momento = max(self.todos[-1].inicio, self.todos[-1].fin - timedelta(seconds=30))
         elif momento < tramo.inicio:
             self._avisar(f"A esa hora no hay grabación: se salta a las {tramo.inicio:%H:%M:%S}")
             momento = tramo.inicio
         self.posicion = momento
-        self.pantalla.mensaje("Cargando…")
+        for v in self.vistas:
+            if v.tramos:
+                v.pantalla.mensaje("Cargando…")
         self._salto.start()
         self._botones()
 
     def _abrir(self) -> None:
-        self.rep = self.nucleo.crear_reproductor(self.clave, self.tramos, self.posicion)
+        con_video = [v for v in self.vistas if v.tramos]
+        self.sincro = Sincronia(self.posicion, len(con_video))
+        for v in con_video:
+            v.rep = self.nucleo.crear_reproductor(v.clave, v.tramos, self.posicion, self.sincro)
         self._botones()
 
     def alternar(self) -> None:
-        if self.rep or self._salto.isActive():
+        if self.reproduciendo:
             self._parar()
-            self.pantalla.mensaje("En pausa")
+            for v in self.vistas:
+                if v.tramos:
+                    v.pantalla.mensaje("En pausa")
             self._botones()
-        elif self.tramos:
-            self.ir_a(self.posicion or self.tramos[0].inicio)
+        elif self.todos:
+            self.ir_a(self.posicion or self.todos[0].inicio)
 
     def saltar(self, segundos: int) -> None:
-        actual = self.rep.posicion if self.rep else self.posicion
+        actual = self._hora_actual()
         if actual:
             self.ir_a(actual + timedelta(seconds=segundos))
+
+    def _hora_actual(self) -> datetime | None:
+        return (self.sincro.ahora() if self.sincro else None) or self.posicion
 
     def _ir_a_hora(self) -> None:
         self.ir_a(datetime.combine(self.dia, self.ir.time().toPython()))
@@ -412,7 +595,7 @@ class VentanaGrabaciones(QMainWindow):
 
     # -- exportación
     def marcar(self, cual: str) -> None:
-        actual = self.rep.posicion if self.rep else self.posicion
+        actual = self._hora_actual()
         if not actual:
             return
         setattr(self, cual, actual.replace(microsecond=0))
@@ -445,10 +628,11 @@ class VentanaGrabaciones(QMainWindow):
         if not (self.inicio and self.fin):
             return
         if not unir(self.tramos, self.inicio, self.fin):
-            self._avisar("No hay nada grabado entre esas dos horas")
+            self._avisar("La cámara seleccionada no grabó nada entre esas dos horas")
             return
         self.nucleo.exportar(self.clave, self.tramos, self.inicio, self.fin)
-        self._avisar("Exportando al ritmo del NVR: puede tardar lo que dura el fragmento. Puedes seguir usando el visor")
+        nombre = self.nucleo.config.nombre_camara(self.clave)
+        self._avisar(f"Exportando {nombre} al ritmo del NVR: puede tardar lo que dura el fragmento")
         self._botones()
 
     def _exportacion_terminada(self, texto: str) -> None:
@@ -465,50 +649,32 @@ class VentanaGrabaciones(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(carpeta)))
 
     def _botones(self) -> None:
-        hay = bool(self.tramos)
-        self.b_play.setText("Pausar" if self.rep or self._salto.isActive() else "Reproducir")
+        hay = bool(self.todos)
+        con_hora = hay and self.posicion is not None
+        self.b_play.setText("Pausar" if self.reproduciendo else "Reproducir")
         self.b_play.setEnabled(hay)
-        for b in self.b_saltos:
-            b.setEnabled(hay and self.posicion is not None)
+        for b in (*self.b_saltos, self.b_inicio, self.b_fin):
+            b.setEnabled(con_hora)
         self.b_ir.setEnabled(hay)
-        self.b_captura.setEnabled(self.rep is not None)
-        self.b_inicio.setEnabled(hay and self.posicion is not None)
-        self.b_fin.setEnabled(hay and self.posicion is not None)
+        self.b_captura.setEnabled(self.sel is not None and self.rep is not None)
+        self.b_agregar.setEnabled(len(self.vistas) < MAX_VISTAS)
+        self.b_retirar.setEnabled(len(self.vistas) > 1)
         self.b_quitar.setEnabled(bool(self.inicio or self.fin))
         exportando = self.nucleo.exportador is not None
         self.b_exportar.setText("Cancelar exportación" if exportando else "Exportar")
-        self.b_exportar.setEnabled(exportando or bool(hay and self.inicio and self.fin))
+        self.b_exportar.setEnabled(exportando or bool(self.sel and self.tramos and self.inicio and self.fin))
 
     def _tick(self) -> None:
         if self._busqueda:
-            self._recoger_busqueda()
+            self._recoger_busquedas()
         e = self.nucleo.exportador
         if self.progreso.isHidden() == (e is not None):  # pudo empezar en otra ventana
             self.progreso.setVisible(e is not None)
             self._botones()
         if e:
             self.progreso.setValue(round(e.avance * 1000))
-        r = self.rep
-        if r:
-            dpr = self.devicePixelRatioF()
-            r.objetivo = (round(self.pantalla.width() * dpr), round(self.pantalla.height() * dpr))
-            datos = r.tomar_imagen()
-            if datos is not None:
-                alto, ancho, _ = datos.shape
-                self.pantalla.imagen = QImage(datos.data, ancho, alto, datos.strides[0],
-                                              QImage.Format.Format_RGB32)
-                self.pantalla.proporcion = r.proporcion
-                self.pantalla.update()
-            self.posicion = r.posicion
-            if r.estado == motor.EN_VIVO:
-                self.pantalla.mensaje("")
-            elif r.estado == motor.REINTENTANDO:
-                self.pantalla.mensaje(f"{r.detalle}\nReintentando…")
-            elif r.estado in (motor.RECHAZADO, motor.DETENIDO, TERMINADO):
-                self.rep = None
-                fin = r.estado == TERMINADO
-                self.pantalla.mensaje("Fin de las grabaciones de este día" if fin else r.detalle, not fin)
-                self._botones()
+        if self.sincro:
+            self._seguir_reproduccion()
         if self.posicion:
             s = (self.posicion - self._medianoche()).total_seconds()
             self.hora.setText(hhmmss(s))
@@ -516,6 +682,49 @@ class VentanaGrabaciones(QMainWindow):
         else:
             self.hora.setText("--:--:--")
             self.linea.poner_cursor(None)
+
+    def _seguir_reproduccion(self) -> None:
+        s = self.sincro
+        s.revisar()
+        dpr = self.devicePixelRatioF()
+        activos = 0
+        for v in self.vistas:
+            r = v.rep
+            if not r:
+                continue
+            p = v.pantalla
+            r.objetivo = (round(p.width() * dpr), round(p.height() * dpr))
+            datos = r.tomar_imagen()
+            if datos is not None:
+                alto, ancho, _ = datos.shape
+                p.imagen = QImage(datos.data, ancho, alto, datos.strides[0], QImage.Format.Format_RGB32)
+                p.proporcion = r.proporcion
+                p.update()
+            if r.estado == motor.EN_VIVO:
+                p.mensaje("" if s.en_marcha or len(self.vistas) == 1 else "Sincronizando…")
+            elif r.estado == motor.REINTENTANDO:
+                p.mensaje(f"{r.detalle}\nReintentando…")
+            elif r.estado == ESPERANDO:
+                p.mensaje(f"Sin grabación a esta hora\nLa siguiente empieza a las {r.espera_hasta:%H:%M:%S}"
+                          if r.espera_hasta else "Sin grabación a esta hora")
+            elif r.estado in (motor.RECHAZADO, motor.DETENIDO, TERMINADO):
+                v.rep = None
+                fin = r.estado == TERMINADO
+                p.mensaje("Fin de las grabaciones de esta cámara en este día" if fin else r.detalle, not fin)
+                self._botones()
+                continue
+            activos += 1
+        if not activos:
+            self._parar()
+            self._botones()
+            return
+        self.posicion = s.ahora() or s.momento
+        # Si ninguna cámara grabó a esta hora, se salta hasta la próxima grabación.
+        reps = [v.rep for v in self.vistas if v.rep]
+        if s.en_marcha and all(r.estado == ESPERANDO and r.espera_hasta for r in reps):
+            proxima = min(r.espera_hasta for r in reps)
+            if proxima - self.posicion > ADELANTO:
+                s.saltar(proxima - ADELANTO)
 
     def closeEvent(self, e) -> None:
         self._reloj.stop()

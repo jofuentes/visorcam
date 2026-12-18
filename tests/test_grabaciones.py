@@ -8,7 +8,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from test_interfaz import app, hasta, pausa  # noqa: F401
 
-from visorcam.grabaciones import TERMINADO, Exportador, Reproductor, Tramo, Web, buscar_dia, tramo_desde, unir
+from visorcam.grabaciones import ESPERANDO, TERMINADO, Exportador, Reproductor, Sincronia, Tramo, Web, buscar_dia, tramo_desde, unir
 from visorcam.modelo import Config, Dispositivo
 from visorcam.motor import EN_VIVO, RECHAZADO, Acceso, Fallo, Fuente
 from visorcam.nucleo import Nucleo
@@ -136,7 +136,7 @@ def test_ventana(visor, tmp_path):
     v._grabaciones()
     g = v.extras[0]
     g.fecha.setDate(DIA)
-    assert hasta(lambda: g.tramos) and g.rep is None and len(g.linea.tramos) == 2
+    assert hasta(lambda: g.tramos) and g.rep is None and len(g.linea.carriles[0]) == 2
     # Clic en las 8:30 de la línea de tiempo.
     QTest.mouseClick(g.linea, Qt.MouseButton.LeftButton, pos=QPoint(round(g.linea._x(8.5 * 3600)), 30))
     assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO and g.pantalla.imagen is not None)
@@ -299,3 +299,64 @@ def test_ventana_exporta(visor, tmp_path):
     assert g.fin is None and not g.b_exportar.isEnabled()
     g.fecha.setDate(date(2026, 12, 15))
     assert g.inicio is None and g.linea.marcas == (None, None)
+
+
+def test_sincronia_espera_a_la_lenta_y_la_reengancha(servidor, monkeypatch):
+    monkeypatch.setattr("visorcam.grabaciones.ESPERA_SINCRO", 2.0)
+    s = servidor()
+    s.demora = {2: 4.0}  # el canal 2 tarda en responder la primera vez
+    d = Dispositivo("n", "hikvision", "127.0.0.1", s.puerto)
+    sincro = Sincronia(h(8), 2)
+    reps = []
+    for canal in (1, 2):
+        r = Reproductor(Fuente([]), Acceso(), lambda a, b, c=canal: d.url_grabacion(c, s.clave, a, b),
+                        [Tramo(h(7), h(9))], h(8), sincro)
+        r.objetivo = (320, 180)
+        r.start()
+        reps.append(r)
+    assert esperar(lambda: reps[0].hay_imagen or reps[0].captura() is not None)
+    time.sleep(0.5)
+    assert not sincro.en_marcha and reps[0].posicion < h(8, 0, 1)  # quieta esperando a la otra
+    t0 = time.monotonic()
+    while not sincro.en_marcha:
+        sincro.revisar()
+        time.sleep(0.02)
+    assert 1.5 < time.monotonic() - t0 < 3.5  # no esperó a la lenta más de lo previsto
+    # La lenta llega con retraso, se vuelve a pedir por delante del reloj y se alinea.
+    assert esperar(lambda: reps[1]._resincros == 1 and reps[1].estado == EN_VIVO, 20)
+    time.sleep(1.5)
+    for r in reps:
+        assert abs((r.posicion - sincro.ahora()).total_seconds()) < 0.4
+    for r in reps:
+        r.detener()
+
+
+def test_varias_camaras(visor):
+    v = visor
+    v.web.archivos += [(2, h(12, 0, 20), h(12, 30))]
+    k1, k2 = v.nucleo.camaras(v.d.id)
+    v._ver_grabaciones(k1)
+    g = v.extras[0]
+    g.fecha.setDate(DIA)
+    assert hasta(lambda: g.tramos) and not g.b_retirar.isEnabled()
+    g.ir_a(h(12))
+    assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO)
+    g.agregar(k2)  # sigue reproduciendo, ahora con las dos
+    assert len(g.vistas) == 2 and g.sel.clave == k2 and g.b_retirar.isEnabled()
+    assert "NVR" in g.vistas[0].pantalla.titulo and g.vistas[1].pantalla.marcada
+    assert hasta(lambda: g.vistas[1].rep and g.vistas[0].rep and g.sincro)
+    assert len(g.linea.carriles) == 2 and g.linea.carril == 1
+    # La cámara 2 aún no grabó a esa hora: espera sin conexión y entra cuando le toca.
+    assert hasta(lambda: g.vistas[1].rep and g.vistas[1].rep.estado == ESPERANDO
+                 and "Sin grabación" in g.vistas[1].pantalla.texto)
+    assert hasta(lambda: all(x.rep and x.rep.estado == EN_VIVO for x in g.vistas) and g.posicion > h(12, 0, 21), 40)
+    pausa(1500)
+    for x in g.vistas:
+        assert abs((x.rep.posicion - g.sincro.ahora()).total_seconds()) < 0.4
+        assert x.pantalla.imagen is not None
+    QTest.mouseClick(g.vistas[0].pantalla, Qt.MouseButton.LeftButton)
+    assert g.sel is g.vistas[0] and g.camara.currentData() == k1 and g.linea.carril == 0
+    g.alternar()
+    assert g.sincro is None and all(x.rep is None for x in g.vistas)
+    g.retirar(g.vistas[1])
+    assert len(g.vistas) == 1 and g.vistas[0].pantalla.titulo == "" and len(g.linea.carriles) == 1

@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from .grabaciones import Exportador, Reproductor, Tramo
+from .grabaciones import Exportador, Reproductor, Sincronia, Tramo
 from .modelo import Config, Dispositivo, clave_camara
 from .motor import DETENIDO, RECHAZADO, Acceso, Flujo, Fuente, Grabador, nombre_seguro, ruta_libre
 
@@ -86,11 +86,12 @@ class Nucleo(QObject):
         flujo.start()
         return flujo
 
-    def crear_reproductor(self, clave: str, tramos: list[Tramo], momento: datetime) -> Reproductor:
+    def crear_reproductor(self, clave: str, tramos: list[Tramo], momento: datetime,
+                          sincro: Sincronia | None = None) -> Reproductor:
         disp, canal = self.config.camara(clave)
         secreto = self.config.clave(disp.id)
         rep = Reproductor(*self._fuente(clave, True),
-                          lambda ini, fin: disp.url_grabacion(canal, secreto, ini, fin), tramos, momento)
+                          lambda ini, fin: disp.url_grabacion(canal, secreto, ini, fin), tramos, momento, sincro)
         rep.start()
         return rep
 

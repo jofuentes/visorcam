@@ -168,6 +168,22 @@ grabaciones…** sobre la cámara. Funciona con Hikvision y Dahua; las cámaras 
 2. Haz clic en una hora para verla. La rueda del ratón acerca la línea hasta 10 minutos.
 3. **Espacio** reproduce o pausa, las flechas saltan 10 segundos y **Ctrl+P** guarda una captura.
 
+### Varias cámaras a la misma hora
+
+Pulsa **Añadir cámara** para ver hasta 4 a la vez, de uno o de varios NVR. Todas siguen el mismo
+reloj: al reproducir, saltar o pausar, se mueven juntas.
+
+- La línea de tiempo tiene un carril por cámara. El más claro es el de la cámara seleccionada,
+  la del borde naranja; haz clic en otra para seleccionarla.
+- **Capturar** y **Exportar** usan la cámara seleccionada. El selector de arriba la cambia por
+  otra, y **Quitar cámara** la retira.
+- Si una cámara no grabó a esa hora, su recuadro lo indica y se incorpora sola cuando empieza su
+  grabación. Si ninguna grabó, el reloj salta a la próxima grabación.
+- Al empezar, la reproducción espera a que todas tengan imagen, unos segundos como máximo. Si el
+  NVR envía tarde una cámara, se vuelve a pedir para alinearla.
+- La sincronía es de alrededor de un segundo: cada cámara arranca en un fotograma clave.
+- Cada cámara ocupa una sesión de reproducción del NVR.
+
 ### Exportar un fragmento
 
 1. Ve al momento donde empieza y pulsa **Marcar inicio** (tecla **I**).
@@ -198,7 +214,7 @@ puede tardar un par de minutos en aparecer; pulsa **Actualizar**. Cada reproducc
 sesión del NVR; al pausar se libera.
 
 Probado en Windows con los NVR Hikvision DS-7616NI-I2/16P y DS-7616NI-K2.
-La exportación se probó en Windows con un NVR Hikvision real. Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
+La exportación se probó en Windows con un NVR Hikvision real; la vista de varias cámaras, solo con equipos simulados. Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
 
 Para comprobar tus equipos guardados y obtener un informe sin direcciones ni contraseñas:
 

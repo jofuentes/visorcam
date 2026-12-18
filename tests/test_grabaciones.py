@@ -197,7 +197,7 @@ def test_informe(visor, tmp_path):
     assert hasta(lambda: not t.is_alive(), 120)
     texto = destino.read_text("utf-8")
     assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
-    assert "Exportación de 20 s: " in texto and "h264 1280x720" in texto
+    assert "Exportación de 20 s a x4: " in texto and "h264 1280x720" in texto
     assert "Búsqueda //recordType.meta.std-cgi.com/AllEvent: 1 archivos" in texto and "Velocidad (normal): " in texto
     assert "Registro log.std-cgi.com/Alarm: " in texto
     assert re.search(r"Velocidad \(Scale 4\): [\d.]+ s de vídeo en [\d.]+ s \(x[34]", texto)

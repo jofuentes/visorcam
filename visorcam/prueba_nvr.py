@@ -15,7 +15,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
-from .grabaciones import Exportador, Reproductor, Web, buscar, buscar_dia, leer_hora, leer_xml, unir
+from .grabaciones import ESCALA_EXPORTAR, Exportador, Reproductor, Web, buscar, buscar_dia, leer_hora, leer_xml, unir
 from .modelo import Config, Dispositivo
 from .motor import EN_VIVO, Acceso, Fallo, Fuente, clasificar
 
@@ -90,7 +90,8 @@ def _probar(d: Dispositivo, clave: str, anotar) -> None:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as carpeta:
         t0 = time.monotonic()
         e = Exportador(Fuente([], d.transporte), acceso, lambda a, b: d.url_grabacion(canal, clave, a, b),
-                       tramos, momento, momento + timedelta(seconds=20), carpeta, "prueba")
+                       tramos, momento, momento + timedelta(seconds=20), carpeta, "prueba",
+                       ESCALA_EXPORTAR if d.marca == "hikvision" else 1)
         e.start()
         e.join(90)
         tardo = time.monotonic() - t0
@@ -98,7 +99,7 @@ def _probar(d: Dispositivo, clave: str, anotar) -> None:
             e.detener()
             e.join(12)
         if e.archivos:
-            anotar(f"Exportación de 20 s: {e.segundos:.1f} s guardados en {tardo:.1f} s, {e.formato}"
+            anotar(f"Exportación de 20 s a x{e.escala}: {e.segundos:.1f} s guardados en {tardo:.1f} s, {e.formato}"
                    f"{', ' + e.detalle if e.detalle else ''}")
         else:
             anotar(f"Exportación: sin archivo. {e.detalle or 'el equipo no envió vídeo'}")

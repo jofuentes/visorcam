@@ -12,11 +12,24 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from . import __version__
 from .dialogos import DialogoCuadricula, DialogoDispositivo
 from .modelo import PREDEFINIDAS, disposicion
 from .mosaico import Mosaico, mime_camaras
 from .nucleo import Nucleo
 from .reproduccion import VentanaGrabaciones
+
+REPOSITORIO = "https://github.com/jofuentes/visorcam"
+ACERCA_DE = (
+    "<h3>VisorCam {version}</h3>"
+    "<p>Visor de cámaras Hikvision y Dahua y de sus grabaciones.</p>"
+    "<p>Software libre bajo la licencia GNU GPL, versión 3 o posterior. Se ofrece SIN NINGUNA "
+    "GARANTÍA. Puedes redistribuirlo y modificarlo según sus términos.</p>"
+    f"<p>Código fuente y licencia: <a href='{REPOSITORIO}'>{REPOSITORIO}</a></p>"
+    "<p>Usa Qt for Python {pyside} (LGPLv3), PyAV {pyav} con FFmpeg {ffmpeg} (LGPLv3; incluye "
+    "x264 y x265, GPLv2+), NumPy (BSD) y keyring (MIT). Detalle en "
+    f"<a href='{REPOSITORIO}/blob/main/AVISOS-TERCEROS.md'>AVISOS-TERCEROS.md</a>.</p>"
+)
 
 ESTILO = """
 QWidget { background: #1b1f23; color: #dfe4e8; }
@@ -300,7 +313,16 @@ class VentanaPrincipal(VentanaMosaico):
         menu.addSeparator()
         menu.addAction("Abrir carpeta de capturas y grabaciones", self._abrir_carpeta)
         menu.addAction("Cambiar carpeta…", self._cambiar_carpeta)
+        menu.addSeparator()
+        menu.addAction("Acerca de VisorCam", self._acerca_de)
         self._menu_boton("Opciones", menu, "Ajustes del visor")
+
+    def _acerca_de(self) -> None:
+        from PySide6 import __version__ as pyside
+        import av
+
+        QMessageBox.about(self, "Acerca de VisorCam", ACERCA_DE.format(
+            version=__version__, pyside=pyside, pyav=av.__version__, ffmpeg=av.ffmpeg_version_info))
 
     def _accesorios(self) -> list[QWidget]:
         return [*super()._accesorios(), self.panel]

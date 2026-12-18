@@ -204,3 +204,13 @@ def test_dialogo(app, servidor):
     g.accept()
     assert (g.resultado.usuario, g.clave) == ("ana", "a@b")
     assert g.resultado.url_principal == "rtsp://10.0.0.5/live"
+
+
+def test_acerca_de_muestra_version_y_licencia(ventana, monkeypatch):
+    from visorcam import __version__
+    from visorcam import ventana as modulo
+
+    visto = []
+    monkeypatch.setattr(modulo.QMessageBox, "about", lambda padre, titulo, texto: visto.append(texto))
+    ventana._acerca_de()
+    assert __version__ in visto[0] and "GPL" in visto[0] and "AVISOS-TERCEROS" in visto[0]

@@ -6,31 +6,24 @@
 | Sistema | Versión mínima | Qué se instala |
 |---|---|---|
 | Windows | 10 u 11 de 64 bits | Nada: se usa `VisorCam.exe` |
-| Linux | Ubuntu 24.04, Debian 13 o equivalente, de 64 bits y con escritorio | Python 3.12 o superior |
+| Linux | Debian 13, Ubuntu 24.04, Fedora 40, Arch o equivalentes, de 64 bits y con escritorio | Python 3.12 o superior |
 | macOS | 14 (Sonoma), Intel o Apple Silicon | Python 3.12 o superior |
 | macOS 13 | Solo Intel | Python 3.12, 3.13 o 3.14 (3.15 no sirve) |
 
 > **Estado:** probado con NVR reales en Windows 11, en Linux (Cutefish 1.0, basado en Debian 13,
 > con Python 3.13, en Wayland y X11) y en macOS 13.7 (Intel). En otras versiones de macOS solo se
-> comprobó que existen las dependencias. Pruébalo en un equipo antes de desplegarlo en varios.
+> comprobó que existen las dependencias. Los comandos de Fedora y Arch siguen la documentación de
+> esas distribuciones, pero no se han probado en un equipo real. Pruébalo en un equipo antes de
+> desplegarlo en varios.
 
 El equipo debe llegar al puerto RTSP (normalmente TCP 554) de cada cámara o NVR.
 
 ## Obtener el código (Linux y macOS)
 
-El repositorio es privado: la cuenta de GitHub necesita acceso.
-
+- **Desde la terminal:** `git clone https://github.com/jofuentes/visorcam.git ~/visorcam`
 - **Desde el navegador:** abre <https://github.com/jofuentes/visorcam>, pulsa
-  **Code › Download ZIP** y descomprímelo.
-- **Desde la terminal,** con [GitHub CLI](https://cli.github.com):
-
-  ```sh
-  gh auth login
-  gh repo clone jofuentes/visorcam
-  ```
-
-Deja la carpeta en un lugar fijo, por ejemplo `~/visorcam`. El ZIP crea una carpeta llamada
-`visorcam-main`: cámbiale el nombre a `visorcam` para seguir este manual tal cual.
+  **Code › Download ZIP** y descomprímelo. El ZIP crea una carpeta llamada `visorcam-main`:
+  cámbiale el nombre a `visorcam` y déjala en tu carpeta personal para seguir este manual tal cual.
 
 ## Windows
 
@@ -51,50 +44,71 @@ Deja la carpeta en un lugar fijo, por ejemplo `~/visorcam`. El ZIP crea una carp
 
 ## Linux
 
-1. Comprueba que `python3 --version` dé 3.12 o superior e instala los requisitos.
+Se instala igual en todas las distribuciones; solo cambia el comando del paso 1. Hace falta un
+escritorio gráfico (X11 o Wayland) y unos 500 MB libres en disco.
 
-   Ubuntu, Debian, Mint:
+### 1. Instalar los requisitos
 
-   ```sh
-   sudo apt update
-   sudo apt install python3 python3-venv libxcb-cursor0 libegl1 libgl1
-   ```
+**Debian, Ubuntu, Linux Mint, Pop!_OS y derivadas** (Debian 13, Ubuntu 24.04 o posteriores):
 
-   Fedora:
+```sh
+sudo apt update
+sudo apt install git python3 python3-venv libxcb-cursor0 libegl1 libgl1
+```
 
-   ```sh
-   sudo dnf install python3 xcb-util-cursor mesa-libEGL mesa-libGL
-   ```
+**Fedora** (40 o posterior):
 
-2. Abre VisorCam. La primera vez descarga las dependencias, que ocupan unos 500 MB en disco:
+```sh
+sudo dnf install git python3 xcb-util-cursor mesa-libEGL mesa-libGL
+```
 
-   ```sh
-   cd ~/visorcam
-   sh iniciar.sh
-   ```
+**Arch Linux, Manjaro, EndeavourOS y derivadas:**
 
-3. Opcional: añádelo al menú de aplicaciones. Ejecuta esto dentro de la carpeta del proyecto:
+```sh
+sudo pacman -Syu --needed git python xcb-util-cursor libglvnd
+```
 
-   ```sh
-   mkdir -p ~/.local/share/applications
-   cat > ~/.local/share/applications/visorcam.desktop <<EOF
-   [Desktop Entry]
-   Type=Application
-   Name=VisorCam
-   Comment=Visor de cámaras RTSP
-   Exec=sh "$PWD/iniciar.sh"
-   Icon=$PWD/empaquetado/visorcam.png
-   Categories=AudioVideo;Video;
-   EOF
-   ```
+Comprueba que `python3 --version` muestre 3.12 o superior.
 
-**Contraseñas.** VisorCam usa el almacén del escritorio (GNOME Keyring o KWallet). Si no hay
-ninguno, avisa y las guarda sin cifrar en `~/.config/VisorCam/config.json`, legible solo por tu
-usuario. En escritorios ligeros puedes añadirlo con `sudo apt install gnome-keyring` y volver a
-iniciar sesión.
+### 2. Descargar VisorCam
 
-**GPU.** La opción **Decodificar en la GPU al ampliar** no tiene efecto en Linux: la versión de
-PyAV que se instala con `pip` no incluye VA-API, así que el vídeo se decodifica en la CPU.
+```sh
+git clone https://github.com/jofuentes/visorcam.git ~/visorcam
+```
+
+### 3. Añadirlo al menú de aplicaciones
+
+```sh
+cd ~/visorcam
+sh instalar-menu.sh
+```
+
+La primera vez descarga las dependencias, unos minutos según la conexión. Al terminar, VisorCam
+aparece en el menú de aplicaciones como cualquier otro programa, con su icono. Ya no hace falta la
+terminal para abrirlo.
+
+Si mueves la carpeta, vuelve a ejecutar `sh instalar-menu.sh`. Para quitarlo del menú:
+`sh instalar-menu.sh --quitar`.
+
+Para abrirlo desde la terminal: `sh ~/visorcam/iniciar.sh`.
+
+### Contraseñas
+
+VisorCam guarda las contraseñas en el almacén del escritorio: GNOME Keyring o KWallet. GNOME,
+KDE Plasma, Cinnamon y la mayoría de escritorios completos ya traen uno. Si no hay ninguno,
+VisorCam avisa y las guarda sin cifrar en `~/.config/VisorCam/config.json`, legible solo por tu
+usuario. En escritorios ligeros se puede instalar uno y volver a iniciar sesión:
+
+| Distribución | Comando |
+|---|---|
+| Debian, Ubuntu | `sudo apt install gnome-keyring` |
+| Fedora | `sudo dnf install gnome-keyring` |
+| Arch | `sudo pacman -S gnome-keyring` |
+
+### GPU
+
+La opción **Decodificar en la GPU al ampliar** no tiene efecto en Linux: la versión de PyAV que se
+instala con `pip` no incluye VA-API, así que el vídeo se decodifica en la CPU.
 
 ## macOS
 
@@ -130,7 +144,7 @@ La ventana de Terminal que se abre debe quedarse abierta mientras uses VisorCam.
 3. Pulsa **Probar conexión**. Si es correcta, **Guardar**.
 4. Doble clic en el dispositivo para ver todos sus canales, o arrastra cámaras al mosaico.
 
-El resto de funciones está en el [README](README.md#uso).
+La [guía de uso](GUIA.md) explica con imágenes todo lo demás.
 
 La configuración no se comparte entre equipos: en cada uno hay que añadir los dispositivos.
 Para varios puestos, crea en el NVR un usuario que solo pueda ver. Ten en cuenta que cada
@@ -139,15 +153,17 @@ puesto abre una conexión por cámara y los grabadores tienen un máximo.
 ## Actualizar
 
 - **Windows con el ejecutable:** cierra VisorCam y reemplaza `VisorCam.exe`.
-- **Desde el código:** ejecuta `git pull` si lo clonaste, o reemplaza la carpeta con un ZIP
-  nuevo. Después borra la carpeta `.venv` para que se reinstalen las dependencias.
+- **Linux y macOS:** cierra VisorCam y, dentro de la carpeta del proyecto, ejecuta `git pull` si
+  lo clonaste, o reemplaza la carpeta con un ZIP nuevo. Después borra la carpeta `.venv` para que
+  se reinstalen las dependencias, y en Linux vuelve a ejecutar `sh instalar-menu.sh`.
 
 Las cámaras, las vistas y las contraseñas se conservan.
 
 ## Desinstalar
 
 Elimina antes los dispositivos dentro de VisorCam, para que también se borren sus contraseñas.
-Después borra el programa y la carpeta de configuración:
+En Linux, quítalo del menú con `sh instalar-menu.sh --quitar`. Después borra el programa y la
+carpeta de configuración:
 
 | Sistema | Configuración |
 |---|---|
@@ -257,11 +273,12 @@ Para comprobar tus equipos guardados y obtener un informe sin direcciones ni con
 | Grabaciones: «no tiene permiso» o «no aceptó el usuario» | Da permiso de reproducción a ese usuario en el NVR y pulsa **Reconectar** |
 | Grabaciones: las horas salen desplazadas | Compara el reloj del NVR; si es correcto, genera el informe de grabaciones |
 | La imagen se corta o salta | Baja los fps o el bitrate del substream, o usa cable en vez de Wi-Fi |
-| Linux: `could not load the Qt platform plugin "xcb"` | Falta `libxcb-cursor0` (`xcb-util-cursor` en Fedora) |
+| Linux: `could not load the Qt platform plugin "xcb"` | Falta `libxcb-cursor0` (`xcb-util-cursor` en Fedora y Arch): repite el paso 1 de Linux |
 | Linux: `Failed to register with host portal` en la terminal | Es un aviso inofensivo: VisorCam funciona igual |
 | `No matching distribution found for av` | Python o el sistema son anteriores a los mínimos de la tabla inicial |
 | macOS 13: `No matching distribution found for PySide6-Essentials` | Python 3.15 es demasiado nuevo para ese sistema: instala Python 3.14 y repite |
-| Linux: `ensurepip is not available` | Instala `python3-venv`, borra la carpeta `.venv` y repite |
+| Linux: `ensurepip is not available` | En Debian y Ubuntu, instala `python3-venv`, borra la carpeta `.venv` y repite |
+| Linux: VisorCam no aparece en el menú | Cierra sesión y vuelve a entrar; algunos escritorios solo leen el menú al iniciar |
 | macOS: ninguna cámara responde, pero el ping funciona | Activa el permiso de **Red local** (paso 3 de macOS) |
 | Windows: falla la instalación desde el código | La ruta es demasiado larga: mueve el proyecto a `C:\VisorCam` |
 

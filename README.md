@@ -7,9 +7,11 @@ Hecho con Python, Qt (PySide6) y FFmpeg (PyAV). No necesita VLC ni los SDK de lo
 
 - **Windows:** descarga `VisorCam.exe` desde
   [Releases](https://github.com/jofuentes/visorcam/releases) y ábrelo. No necesita Python.
-- **Linux y macOS:** con Python 3.12 o superior, ejecuta `sh iniciar.sh`.
+- **Linux:** con Python 3.12 o superior, `sh instalar-menu.sh` lo prepara y lo añade al menú.
+- **macOS:** con Python 3.12 o superior, ejecuta `sh iniciar.sh`.
 
-Pasos completos, requisitos y solución de problemas: **[MANUAL.md](MANUAL.md)**.
+Pasos completos para Windows, Debian/Ubuntu, Fedora, Arch y macOS, y solución de problemas:
+**[MANUAL.md](MANUAL.md)**. Para aprender a usarlo, con imágenes: **[GUIA.md](GUIA.md)**.
 
 ## Uso
 
@@ -83,3 +85,12 @@ Para generar `dist/VisorCam.exe` (en Windows):
 | `visorcam/nucleo.py` | Estado compartido entre ventanas |
 | `visorcam/mosaico.py` | Celdas de vídeo |
 | `visorcam/ventana.py`, `dialogos.py` | Ventanas |
+
+## Licencia
+
+VisorCam es software libre bajo la [GNU GPL v3 o posterior](LICENSE). Usa Qt for Python y FFmpeg
+(LGPLv3), x264 y x265 (GPLv2+), NumPy (BSD) y keyring (MIT): detalles y obligaciones al
+redistribuir el ejecutable en [AVISOS-TERCEROS.md](AVISOS-TERCEROS.md).
+
+Hikvision y Dahua son marcas de sus respectivos dueños. VisorCam es un proyecto independiente, sin
+relación con esos fabricantes.

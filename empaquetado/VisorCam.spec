@@ -7,7 +7,9 @@ a = Analysis(
     # keyring descubre los almacenes por metadatos: sin esto las contraseñas
     # acabarían sin cifrar en config.json.
     hiddenimports=collect_submodules("keyring.backends"),
-    datas=copy_metadata("keyring"),
+    # Licencias dentro del ejecutable, junto al código que las necesita.
+    datas=copy_metadata("keyring") + [("../LICENSE", "."), ("../AVISOS-TERCEROS.md", "."),
+                                      ("../licencias/LGPL-3.0.txt", "licencias")],
     excludes=["tkinter", "pytest"],
 )
 pyz = PYZ(a.pure)

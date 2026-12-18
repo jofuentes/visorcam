@@ -68,6 +68,11 @@ class _Peticion(BaseHTTPRequestHandler):
             self.responder("", s.estado)
         elif self.path == "/ISAPI/ContentMgmt/search":
             self.hikvision(ET.fromstring(cuerpo))
+        elif self.path == "/ISAPI/ContentMgmt/logSearch":
+            self.responder("<CMSearchResult><responseStatusStrg>OK</responseStatusStrg><matchList>"
+                           "<searchMatchItem><logDescriptor><metaId>log.std-cgi.com/Alarm/x/3</metaId>"
+                           "<StartDateTime>2026-12-17T20:00:00Z</StartDateTime><ipAddress>10.1.2.3</ipAddress>"
+                           "<userName>admin</userName></logDescriptor></searchMatchItem></matchList></CMSearchResult>")
         elif self.path == "/ISAPI/System/time":
             self.responder(f"<Time xmlns='x'><localTime>{datetime.now():%Y-%m-%dT%H:%M:%S}-07:00</localTime></Time>")
         elif self.path == "/ISAPI/System/deviceInfo":

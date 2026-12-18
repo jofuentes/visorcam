@@ -133,7 +133,7 @@ def _probar_eventos(web: Web, canal: int, reloj: datetime, anotar) -> None:
         except Fallo as e:
             anotar(f"Búsqueda {descriptor}: {e}")
     # Registro de eventos: existe aunque la grabación sea continua.
-    for meta in ("log.std-cgi.com/Alarm/Motion Detection Started", "log.std-cgi.com/Alarm"):
+    for meta in ("log.std-cgi.com/Alarm",):
         cuerpo = ('<?xml version="1.0" encoding="utf-8"?><CMSearchDescription>'
                   f"<searchID>{str(uuid.uuid4()).upper()}</searchID><metaId>{meta}</metaId>"
                   f"<timeSpanList><timeSpan><startTime>{desde:%Y-%m-%dT%H:%M:%SZ}</startTime>"
@@ -142,13 +142,21 @@ def _probar_eventos(web: Web, canal: int, reloj: datetime, anotar) -> None:
         try:
             r = leer_xml(web.pedir("POST", "/ISAPI/ContentMgmt/logSearch", cuerpo))
             items = r.findall(".//searchMatchItem") or r.findall(".//matchElement")
-            tipos = Counter(_ultimo(x.findtext(".//metaId")) for x in items)
-            campos = sorted({e.tag for e in items[0].iter()}) if items else []
-            anotar(f"Registro {meta}: {len(items)} entradas ({r.findtext('responseStatusStrg') or '?'}); "
-                   f"tipos: {', '.join(f'{k} {n}' for k, n in tipos.items()) or 'ninguno'}; "
-                   f"campos: {', '.join(campos) or 'ninguno'}")
+            anotar(f"Registro {meta}: {len(items)} entradas ({r.findtext('responseStatusStrg') or '?'})")
+            # Sin IP ni usuario: solo cómo se escribe cada campo, con los números de canal agrupados.
+            for campo in ("metaId", "logDescriptor", "paraType"):
+                valores = Counter(_anonimo(x.findtext(f".//{campo}")) for x in items)
+                anotar(f"  {campo}: {'; '.join(f'{k} ({n})' for k, n in valores.most_common(8)) or 'vacío'}")
+            if items:
+                anotar(f"  StartDateTime: {_anonimo(items[0].findtext('.//StartDateTime'))} "
+                       f"… {_anonimo(items[-1].findtext('.//StartDateTime'))}")
         except Fallo as e:
             anotar(f"Registro {meta}: {e}")
+
+
+def _anonimo(texto: str | None) -> str:
+    texto = re.sub(r"\b\d{1,3}(\.\d{1,3}){3}\b", "<ip>", (texto or "").strip())
+    return re.sub(r"[\w.%+-]+@[\w.-]+", "<correo>", texto)[:120] or "-"
 
 
 def _ultimo(texto: str | None) -> str:

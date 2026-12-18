@@ -199,7 +199,7 @@ def test_informe(visor, tmp_path):
     assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
     assert "Exportación de 20 s a x4: " in texto and "h264 1280x720" in texto
     assert "Búsqueda //recordType.meta.std-cgi.com/AllEvent: 1 archivos" in texto and "Velocidad (normal): " in texto
-    assert "Registro log.std-cgi.com/Alarm: " in texto
+    assert "Registro log.std-cgi.com/Alarm: 1 entradas" in texto and "metaId: log.std-cgi.com/Alarm/x/3 (1)" in texto
     assert re.search(r"Velocidad \(Scale 4\): [\d.]+ s de vídeo en [\d.]+ s \(x[34]", texto)
     for secreto in ("127.0.0.1", visor.srv.clave, "NVR", "admin"):
         assert secreto not in texto

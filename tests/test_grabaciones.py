@@ -449,7 +449,7 @@ def test_solo_movimiento(visor):
     assert g.b_mov.isChecked()
     assert hasta(lambda: g._busqueda is None and g.sincro and g.vistas[0].rep)
     consultas = sum(p == "/ISAPI/ContentMgmt/logSearch" for p in w.peticiones)
-    assert consultas == 3  # 106 entradas en páginas de 40, una sola vez para las dos cámaras
+    assert consultas == 27  # 25 horas (el día y 30 s antes) y 2 páginas más a las 14, una vez para las dos
     assert g.vistas[0].movimiento == [Tramo(h(8, 9, 55), h(8, 10, 25)), Tramo(h(12, 29, 55), h(12, 30, 15))]
     assert g.linea.movimiento[1] == [((8 * 3600 + 20 * 60 - 5), (8 * 3600 + 20 * 60 + 15))]
     assert h(8, 9, 55) <= g.posicion < h(8, 10, 5)  # saltó al primer movimiento
@@ -458,3 +458,20 @@ def test_solo_movimiento(visor):
     assert hasta(lambda: g.posicion > h(12, 29, 55), 40)
     g.b_mov.setChecked(False)
     assert g.linea.movimiento == [[], []] and g.todos[0] == Tramo(h(8), h(9))
+
+
+def test_registro_por_horas_con_tope(web):
+    from visorcam.grabaciones import movimiento_dia
+    w = web()
+    w.tope_registro = 100  # el equipo corta cada búsqueda en 100 entradas
+    # 3 detecciones por cámara y hora, en 4 cámaras: 576 entradas en el día.
+    for hora in range(24):
+        for c in range(1, 5):
+            for k in range(3):
+                t = h(hora, 10 + 15 * k, c)
+                w.alarmas += [(t, f"motionStart/{c}"), (t + timedelta(seconds=20), f"motionStop/{c}")]
+    w.alarmas.append((h(0, dia=17), "motionStart/1"))  # justo en el borde del día siguiente
+    d = Dispositivo("n", "hikvision", "127.0.0.1", puerto_web=w.puerto, canales=4)
+    r = movimiento_dia(Web(d, w.clave, Acceso()), [1, 2, 3, 4], DIA)
+    assert [len(r[c]) for c in (1, 2, 3, 4)] == [72] * 4
+    assert r[4][-1] == Tramo(h(23, 40, 4) - timedelta(seconds=5), h(23, 40, 29))

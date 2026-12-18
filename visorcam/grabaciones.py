@@ -317,8 +317,18 @@ def recortar(tramos: list[Tramo], grabado: list[Tramo]) -> list[Tramo]:
 
 
 def _registro_hikvision(web: Web, desde: datetime, hasta: datetime) -> list[tuple[datetime, str, int]]:
+    """Por horas: el equipo deja de responder entradas a partir de cierto número por búsqueda."""
+    eventos, inicio = [], desde
+    while inicio < hasta:
+        fin = min(inicio + timedelta(hours=1), hasta)
+        eventos += _registro_tramo(web, inicio, fin)
+        inicio = fin
+    return eventos
+
+
+def _registro_tramo(web: Web, desde: datetime, hasta: datetime) -> list[tuple[datetime, str, int]]:
     eventos, busqueda, vistos = [], str(uuid.uuid4()).upper(), 0
-    for _ in range(400):  # hasta 16 000 entradas: un día muy movido en 16 cámaras
+    for _ in range(250):  # 10 000 entradas en una hora
         r = leer_xml(web.pedir("POST", "/ISAPI/ContentMgmt/logSearch", (
             '<?xml version="1.0" encoding="utf-8"?><CMSearchDescription>'
             f"<searchID>{busqueda}</searchID><metaId>log.std-cgi.com/Alarm</metaId>"
@@ -332,7 +342,9 @@ def _registro_hikvision(web: Web, desde: datetime, hasta: datetime) -> list[tupl
             m = re.search(r"/motion(Start|Stop)/(\d+)\s*$", it.findtext(".//metaId") or "", re.I)
             if m:
                 tipo = "inicio" if m[1].lower() == "start" else "fin"
-                eventos.append((leer_hora(it.findtext(".//StartDateTime")), tipo, int(m[2])))
+                momento = leer_hora(it.findtext(".//StartDateTime"))
+                if desde <= momento < hasta:  # los bordes no se cuentan dos veces
+                    eventos.append((momento, tipo, int(m[2])))
         vistos += len(hallados)
         if not hallados or (r.findtext("responseStatusStrg") or "").strip().upper() != "MORE":
             break

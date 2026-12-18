@@ -19,6 +19,7 @@ class ServidorWeb(ThreadingHTTPServer):
     def __init__(self, usuario="admin", clave="cl@ve:1/ñ", archivos=(), pagina=40, estado=None):
         self.usuario, self.clave, self.archivos = usuario, clave, list(archivos)
         self.alarmas: list[tuple[datetime, str]] = []  # (hora, «motionStart/3»)
+        self.tope_registro = 10**9  # como el NVR real: no da más entradas por búsqueda
         self.pagina, self.estado = pagina, estado
         self.rechazos, self.peticiones, self.buscadores = 0, [], {}
         super().__init__(("127.0.0.1", 0), _Peticion)
@@ -101,7 +102,7 @@ class _Peticion(BaseHTTPRequestHandler):
 
     def registro(self, x):
         ini, fin = (datetime.strptime(x.findtext(f".//{t}"), F) for t in ("startTime", "endTime"))
-        todas = sorted(a for a in self.server.alarmas if ini <= a[0] < fin)
+        todas = sorted(a for a in self.server.alarmas if ini <= a[0] <= fin)[: self.server.tope_registro]
         pos = int(x.findtext("searchResultPostion"))
         parte = todas[pos : pos + 40]
         estado = "NO MATCHES" if not todas else "MORE" if pos + len(parte) < len(todas) else "OK"

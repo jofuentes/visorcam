@@ -11,7 +11,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage
 
-from .grabaciones import Exportador, Reproductor, Sincronia, Tramo
+from .grabaciones import ESCALA_EXPORTAR, Exportador, Reproductor, Sincronia, Tramo
 from .modelo import Config, Dispositivo, clave_camara
 from .motor import DETENIDO, RECHAZADO, Acceso, Flujo, Fuente, Grabador, nombre_seguro, ruta_libre
 
@@ -104,7 +104,9 @@ class Nucleo(QObject):
         self.exportador = Exportador(
             Fuente([], disp.transporte), self.acceso(disp),
             lambda a, b: disp.url_grabacion(canal, secreto, a, b), tramos, inicio, fin,
-            Path(self.config.ajustes["carpeta"]) / "Exportaciones", self.config.nombre_camara(clave))
+            Path(self.config.ajustes["carpeta"]) / "Exportaciones", self.config.nombre_camara(clave),
+            # Solo comprobado en Hikvision; en Dahua se exporta a velocidad normal.
+            ESCALA_EXPORTAR if disp.marca == "hikvision" else 1)
         self.exportador.start()
 
     def cancelar_exportacion(self) -> None:

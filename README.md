@@ -25,7 +25,7 @@ Pasos completos, requisitos y solución de problemas: **[MANUAL.md](MANUAL.md)**
 | Segundo monitor | **Nueva ventana** (estas ventanas no se reabren al iniciar) |
 | Pantalla completa | F11 |
 | Capturar / grabar | Ctrl+P / Ctrl+R sobre la celda seleccionada |
-| Ver lo grabado en el NVR | Selecciona la cámara y pulsa **Grabaciones**; con **Añadir cámara**, hasta 4 a la misma hora |
+| Ver lo grabado en el NVR | Selecciona la cámara y pulsa **Grabaciones**; con **Añadir cámara**, hasta 4 a la misma hora, de ×1 a ×8 |
 | Guardar un fragmento de lo grabado | En **Grabaciones**: **Marcar inicio**, **Marcar fin** y **Exportar** |
 | Quitar una cámara | Supr |
 

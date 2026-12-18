@@ -56,6 +56,8 @@ class Servidor(socketserver.ThreadingTCPServer):
         self.prisa = 1  # velocidad a la que envía las grabaciones
         self.calla_al_final = False  # al acabar deja de enviar sin cerrar
         self.acepta_scale = False  # si respeta la cabecera Scale de PLAY
+        self.solo_claves = False  # con Scale, envía solo imágenes clave
+        self.escalas: list[float] = []  # Scale pedida en cada PLAY
         self.demora: dict[int, float] = {}  # canal -> segundos que tarda en empezar, una vez
         self._videos = {}
         self._cerrojo = threading.Lock()
@@ -148,7 +150,8 @@ class _Sesion(socketserver.StreamRequestHandler):
             elif metodo == "PLAY":
                 time.sleep(self.server.demora.pop(cam[0], 0))
                 self.responder(cseq, cab=["Session: 1"])
-                escala = float(cab.get("scale", 1)) if self.server.acepta_scale else 1
+                self.server.escalas.append(float(cab.get("scale", 1)))
+                escala = self.server.escalas[-1] if self.server.acepta_scale else 1
                 self.emitir(video, cam[2], escala)
                 return
             else:
@@ -188,6 +191,9 @@ class _Sesion(socketserver.StreamRequestHandler):
         seq, i, t0 = 0, 0, time.monotonic()
         fps = FPS * self.server.prisa * escala if dura else FPS
         while dura is None or i < dura * FPS:
+            if escala > 1 and self.server.solo_claves and i % FPS:
+                i += 1
+                continue
             ts = i * 90000 // FPS & 0xFFFFFFFF
             cargas = [c for nal in video[i % len(video)] for c in self.trocear(nal)]
             for j, c in enumerate(cargas):

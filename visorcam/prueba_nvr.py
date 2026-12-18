@@ -7,6 +7,9 @@ usuarios, contraseñas ni nombres de equipos.
 from __future__ import annotations
 
 import re
+import uuid
+from collections import Counter
+
 import av
 import tempfile
 import time
@@ -102,15 +105,54 @@ def _probar(d: Dispositivo, clave: str, anotar) -> None:
 
 
 def _probar_eventos(web: Web, canal: int, reloj: datetime, anotar) -> None:
-    """¿Distingue el equipo lo grabado por movimiento?"""
-    for evento in ("VideoMotion", "AllEvent"):
+    """¿Dónde guarda el equipo el movimiento? Se prueban varias formas de preguntarlo."""
+    if web.disp.marca == "dahua":
+        for evento in ("VideoMotion", "AllEvent"):
+            try:
+                crudos = buscar(web, canal, reloj - timedelta(days=1), reloj, evento)
+                anotar(f"Búsqueda de eventos {evento}: {len(crudos)} archivos")
+            except Fallo as e:
+                anotar(f"Búsqueda de eventos {evento}: {e}")
+        return
+    desde, hasta = reloj - timedelta(days=1), reloj
+    for descriptor in ("//recordType.meta.std-cgi.com", "//recordType.meta.std-cgi.com/AllEvent",
+                       "//recordType.meta.std-cgi.com/MOTION", "//recordType.meta.std-cgi.com/motion",
+                       "//recordType.meta.hikvision.com/MOTION", "//metadata.ISAPI.org/VideoMotion"):
+        cuerpo = ('<?xml version="1.0" encoding="utf-8"?><CMSearchDescription>'
+                  f"<searchID>{str(uuid.uuid4()).upper()}</searchID><trackList><trackID>{canal}01</trackID>"
+                  f"</trackList><timeSpanList><timeSpan><startTime>{desde:%Y-%m-%dT%H:%M:%SZ}</startTime>"
+                  f"<endTime>{hasta:%Y-%m-%dT%H:%M:%SZ}</endTime></timeSpan></timeSpanList>"
+                  "<maxResults>40</maxResults><searchResultPostion>0</searchResultPostion><metadataList>"
+                  f"<metadataDescriptor>{descriptor}</metadataDescriptor></metadataList></CMSearchDescription>")
         try:
-            crudos = buscar(web, canal, reloj - timedelta(days=1), reloj, evento)
+            r = leer_xml(web.pedir("POST", "/ISAPI/ContentMgmt/search", cuerpo))
+            tipos = Counter(_ultimo(x.findtext(".//metadataDescriptor")) for x in r.findall(".//searchMatchItem"))
+            anotar(f"Búsqueda {descriptor}: {sum(tipos.values())} archivos; tipos: "
+                   f"{', '.join(f'{k} {n}' for k, n in tipos.items()) or 'ninguno'}")
         except Fallo as e:
-            anotar(f"Búsqueda de eventos {evento}: {e}")
-            continue
-        minutos = sum((t.fin - t.inicio).total_seconds() for t in crudos) / 60
-        anotar(f"Búsqueda de eventos {evento}: {len(crudos)} archivos, {minutos:.0f} min")
+            anotar(f"Búsqueda {descriptor}: {e}")
+    # Registro de eventos: existe aunque la grabación sea continua.
+    for meta in ("log.std-cgi.com/Alarm/Motion Detection Started", "log.std-cgi.com/Alarm"):
+        cuerpo = ('<?xml version="1.0" encoding="utf-8"?><CMSearchDescription>'
+                  f"<searchID>{str(uuid.uuid4()).upper()}</searchID><metaId>{meta}</metaId>"
+                  f"<timeSpanList><timeSpan><startTime>{desde:%Y-%m-%dT%H:%M:%SZ}</startTime>"
+                  f"<endTime>{hasta:%Y-%m-%dT%H:%M:%SZ}</endTime></timeSpan></timeSpanList>"
+                  "<maxResults>40</maxResults><searchResultPostion>0</searchResultPostion></CMSearchDescription>")
+        try:
+            r = leer_xml(web.pedir("POST", "/ISAPI/ContentMgmt/logSearch", cuerpo))
+            items = r.findall(".//searchMatchItem") or r.findall(".//matchElement")
+            tipos = Counter(_ultimo(x.findtext(".//metaId")) for x in items)
+            campos = sorted({e.tag for e in items[0].iter()}) if items else []
+            anotar(f"Registro {meta}: {len(items)} entradas ({r.findtext('responseStatusStrg') or '?'}); "
+                   f"tipos: {', '.join(f'{k} {n}' for k, n in tipos.items()) or 'ninguno'}; "
+                   f"campos: {', '.join(campos) or 'ninguno'}")
+        except Fallo as e:
+            anotar(f"Registro {meta}: {e}")
+
+
+def _ultimo(texto: str | None) -> str:
+    """Último tramo de un identificador como «recordType.meta.std-cgi.com/CMR»."""
+    return (texto or "?").strip().rpartition("/")[2] or "?"
 
 
 def _probar_velocidad(d: Dispositivo, clave: str, canal: int, momento: datetime, anotar) -> None:

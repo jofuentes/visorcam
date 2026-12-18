@@ -198,7 +198,8 @@ def test_informe(visor, tmp_path):
     texto = destino.read_text("utf-8")
     assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
     assert "Exportación de 20 s: " in texto and "h264 1280x720" in texto
-    assert "eventos VideoMotion: 1 archivos, 10 min" in texto and "Velocidad (normal): " in texto
+    assert "Búsqueda //recordType.meta.std-cgi.com/AllEvent: 1 archivos" in texto and "Velocidad (normal): " in texto
+    assert "Registro log.std-cgi.com/Alarm: " in texto
     assert re.search(r"Velocidad \(Scale 4\): [\d.]+ s de vídeo en [\d.]+ s \(x[34]", texto)
     for secreto in ("127.0.0.1", visor.srv.clave, "NVR", "admin"):
         assert secreto not in texto
@@ -364,3 +365,52 @@ def test_varias_camaras(visor):
     assert g.sincro is None and all(x.rep is None for x in g.vistas)
     g.retirar(g.vistas[1])
     assert len(g.vistas) == 1 and g.vistas[0].pantalla.titulo == "" and len(g.linea.carriles) == 1
+
+
+def test_exporta_rapido_y_sin_escala_si_solo_envia_claves(servidor, tmp_path):
+    s = servidor()
+    s.acepta_scale = True
+    d = Dispositivo("n", "hikvision", "127.0.0.1", s.puerto)
+    url = lambda a, b: d.url_grabacion(1, s.clave, a, b)  # noqa: E731
+    t0 = time.monotonic()
+    e = Exportador(Fuente([]), Acceso(), url, [Tramo(h(8), h(9))], h(8), h(8, 0, 20), tmp_path / "a", "c", 4)
+    e.start()
+    e.join(40)
+    assert e.estado == TERMINADO and time.monotonic() - t0 < 12 and s.escalas == [4.0]
+    dura, _ = revisar(e.archivos[0])
+    assert abs(dura - 20) < 1.5
+    with av.open(str(e.archivos[0])) as c:
+        assert c.streams.video[0].frames > 250  # todas las imágenes, no solo las clave
+    s.solo_claves = True
+    e = Exportador(Fuente([]), Acceso(), url, [Tramo(h(8), h(9))], h(8), h(8, 0, 6), tmp_path / "b", "c", 4)
+    e.start()
+    e.join(40)
+    assert e.estado == TERMINADO and e.escala == 1 and s.escalas[-2:] == [4.0, 1.0]
+    assert abs(revisar(e.archivos[0])[0] - 6) < 1
+
+
+def test_ventana_a_velocidad(visor):
+    v = visor
+    v.srv.acepta_scale = True
+    k1, k2 = v.nucleo.camaras(v.d.id)
+    v._ver_grabaciones(k1)
+    g = v.extras[0]
+    g.fecha.setDate(DIA)
+    assert hasta(lambda: g.tramos)
+    g.agregar(k2)
+    g.ir_a(h(8, 1))
+    assert hasta(lambda: g.sincro and g.sincro.en_marcha and all(x.rep.estado == EN_VIVO for x in g.vistas))
+    QTest.keyClick(g, Qt.Key.Key_BracketRight)
+    QTest.keyClick(g, Qt.Key.Key_BracketRight)
+    assert g.velocidad.currentData() == 4
+    assert hasta(lambda: g.sincro and g.sincro.velocidad == 4 and g.sincro.en_marcha
+                 and all(x.rep and x.rep.estado == EN_VIVO for x in g.vistas))
+    assert v.srv.escalas[-2:] == [4.0, 4.0]
+    pausa(1000)
+    antes, t0 = g.sincro.ahora(), time.monotonic()
+    pausa(2000)
+    ritmo = (g.sincro.ahora() - antes).total_seconds() / (time.monotonic() - t0)
+    assert 3.8 < ritmo < 4.2
+    for x in g.vistas:
+        assert abs((x.rep.posicion - g.sincro.ahora()).total_seconds()) < 1.5  # 0,4 s reales a x4
+        assert x.rep._resincros == 0

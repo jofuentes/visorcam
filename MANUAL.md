@@ -167,6 +167,10 @@ grabaciones…** sobre la cámara. Funciona con Hikvision y Dahua; las cámaras 
 1. Elige el día. Las zonas azules de la línea de tiempo son las horas con vídeo.
 2. Haz clic en una hora para verla. La rueda del ratón acerca la línea hasta 10 minutos.
 3. **Espacio** reproduce o pausa, las flechas saltan 10 segundos y **Ctrl+P** guarda una captura.
+4. El selector **×1** cambia la velocidad a ×2, ×4 u ×8; también con las teclas **[** y **]**.
+
+A más velocidad, el NVR envía más datos por cámara. Si la red o el equipo no dan abasto, VisorCam
+muestra menos imágenes por segundo para no quedarse atrás.
 
 ### Varias cámaras a la misma hora
 
@@ -192,8 +196,9 @@ reloj: al reproducir, saltar o pausar, se mueven juntas.
 3. Pulsa **Exportar**. El vídeo queda en la carpeta **Exportaciones**; **Abrir carpeta** la muestra.
 
 - Se guarda en MP4 con la calidad original, sin recomprimir y sin audio.
-- El NVR lo envía a su ritmo: un fragmento de 10 minutos puede tardar unos 10 minutos. Mientras
-  tanto puedes seguir usando el visor, incluso con la ventana de grabaciones cerrada.
+- En Hikvision se pide al NVR que lo envíe 4 veces más rápido: 10 minutos tardan unos 3. En Dahua
+  va a velocidad normal. Mientras tanto puedes seguir usando el visor, incluso con la ventana de
+  grabaciones cerrada.
 - Se exporta uno a la vez y ocupa una sesión del NVR.
 - El vídeo puede empezar o terminar unos segundos antes o después de lo marcado. Las partes sin
   grabación se omiten. Deja algo de margen en ambos extremos.

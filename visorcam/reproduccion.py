@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from . import motor
 from .grabaciones import (
-    ADELANTO, ESPERANDO, TERMINADO, Reproductor, Sincronia, Tramo, Web, buscar_dia, tramo_desde, unir,
+    ESPERANDO, TERMINADO, VELOCIDADES, Reproductor, Sincronia, Tramo, Web, buscar_dia, tramo_desde, unir,
 )
 from .mosaico import ACENTO, FONDO, ROJO, TENUE, TEXTO
 from .nucleo import Nucleo
@@ -308,6 +308,10 @@ class VentanaGrabaciones(QMainWindow):
 
         self.b_play = self._boton("Reproducir", self.alternar, "Espacio")
         self.b_play.setMinimumWidth(100)
+        self.velocidad = QComboBox(toolTip="Velocidad de reproducción ([ y ])", focusPolicy=Qt.FocusPolicy.NoFocus)
+        for v in VELOCIDADES:
+            self.velocidad.addItem(f"×{v}", v)
+        self.velocidad.currentIndexChanged.connect(self._cambiar_velocidad)
         self.hora = QLabel("--:--:--")
         self.hora.setStyleSheet("font-size: 18px; padding: 0 10px;")
         self.ir = QTimeEdit(displayFormat="HH:mm:ss", buttonSymbols=QTimeEdit.ButtonSymbols.NoButtons)
@@ -316,7 +320,7 @@ class VentanaGrabaciones(QMainWindow):
         abajo = QHBoxLayout()
         self.b_saltos = [self._boton(t, lambda s=s: self.saltar(s)) for t, s in
                          (("−1 min", -60), ("−10 s", -10), ("+10 s", 10), ("+1 min", 60))]
-        for w in (*self.b_saltos[:2], self.b_play, *self.b_saltos[2:], self.hora):
+        for w in (*self.b_saltos[:2], self.b_play, *self.b_saltos[2:], self.velocidad, self.hora):
             abajo.addWidget(w)
         abajo.addStretch()
         for w in (self.ir, self.b_ir, self._boton("Ver 24 h", self.linea.ver_todo), self.b_captura):
@@ -350,7 +354,8 @@ class VentanaGrabaciones(QMainWindow):
         self.statusBar()
         for tecla, f in (("Space", self.alternar), ("Left", lambda: self.saltar(-10)),
                          ("Right", lambda: self.saltar(10)), ("Ctrl+P", self._capturar),
-                         ("I", lambda: self.marcar("inicio")), ("F", lambda: self.marcar("fin"))):
+                         ("I", lambda: self.marcar("inicio")), ("F", lambda: self.marcar("fin")),
+                         ("[", lambda: self._paso_velocidad(-1)), ("]", lambda: self._paso_velocidad(1))):
             a = QAction(self, shortcut=QKeySequence(tecla))
             a.triggered.connect(f)
             self.addAction(a)
@@ -565,7 +570,7 @@ class VentanaGrabaciones(QMainWindow):
 
     def _abrir(self) -> None:
         con_video = [v for v in self.vistas if v.tramos]
-        self.sincro = Sincronia(self.posicion, len(con_video))
+        self.sincro = Sincronia(self.posicion, len(con_video), self.velocidad.currentData())
         for v in con_video:
             v.rep = self.nucleo.crear_reproductor(v.clave, v.tramos, self.posicion, self.sincro)
         self._botones()
@@ -579,6 +584,15 @@ class VentanaGrabaciones(QMainWindow):
             self._botones()
         elif self.todos:
             self.ir_a(self.posicion or self.todos[0].inicio)
+
+    def _cambiar_velocidad(self, _i: int) -> None:
+        if self.reproduciendo:  # cada velocidad se pide al NVR al conectar
+            self.ir_a(self._hora_actual())
+
+    def _paso_velocidad(self, paso: int) -> None:
+        i = self.velocidad.currentIndex() + paso
+        if 0 <= i < self.velocidad.count():
+            self.velocidad.setCurrentIndex(i)
 
     def saltar(self, segundos: int) -> None:
         actual = self._hora_actual()
@@ -725,8 +739,8 @@ class VentanaGrabaciones(QMainWindow):
         reps = [v.rep for v in self.vistas if v.rep]
         if s.en_marcha and all(r.estado == ESPERANDO and r.espera_hasta for r in reps):
             proxima = min(r.espera_hasta for r in reps)
-            if proxima - self.posicion > ADELANTO:
-                s.saltar(proxima - ADELANTO)
+            if proxima - self.posicion > s.adelanto:
+                s.saltar(proxima - s.adelanto)
 
     def closeEvent(self, e) -> None:
         self._reloj.stop()

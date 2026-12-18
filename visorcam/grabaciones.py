@@ -42,6 +42,8 @@ MARGEN_CLAVE = timedelta(seconds=5)
 ADELANTO = timedelta(seconds=6)
 RETRASO_MAX = 1.5  # segundos que una cámara puede ir por detrás del reloj común
 ESPERA_SINCRO = 6.0  # no se espera más a la cámara más lenta para arrancar
+VELOCIDADES = (1, 2, 4, 8)
+ESCALA_EXPORTAR = 4  # Hikvision envía así unas 4 veces más rápido, sin perder imágenes
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,9 @@ class Web:
         if 300 <= estado < 400:
             raise Fallo("datos", "El equipo exige HTTPS: edítalo y pon su puerto web HTTPS (443)")
         if estado != 200:
-            raise Fallo(f"http{estado}", f"El equipo rechazó la consulta (HTTP {estado})")
+            m = re.search(r"<subStatusCode>([^<]+)", texto)  # Hikvision explica el motivo
+            motivo = f", {m[1].strip()}" if m else ""
+            raise Fallo(f"http{estado}", f"El equipo rechazó la consulta (HTTP {estado}{motivo})")
         return texto
 
     def _enviar(self, metodo, ruta, cuerpo, autorizacion):
@@ -274,12 +278,13 @@ class Sincronia:
     """Reloj común de varias reproducciones.
 
     Arranca cuando todas tienen su primera imagen, o cuando el NVR tarda demasiado
-    con alguna. Desde ahí avanza en tiempo real y cada reproductor muestra sus
-    imágenes cuando el reloj llega a su hora.
+    con alguna. Desde ahí avanza a `velocidad` veces el tiempo real y cada
+    reproductor muestra sus imágenes cuando el reloj llega a su hora.
     """
 
-    def __init__(self, momento: datetime, esperados: int):
-        self.momento, self.esperados = momento, esperados
+    def __init__(self, momento: datetime, esperados: int, velocidad: float = 1):
+        self.momento, self.esperados, self.velocidad = momento, esperados, velocidad
+        self.adelanto = ADELANTO * velocidad  # en tiempo de vídeo
         self.creada = time.monotonic()
         self._t0: float | None = None
         self._primero: float | None = None
@@ -294,7 +299,7 @@ class Sincronia:
         with self._cerrojo:
             if self._t0 is None:
                 return None
-            return self.momento + timedelta(seconds=time.monotonic() - self._t0)
+            return self.momento + timedelta(seconds=(time.monotonic() - self._t0) * self.velocidad)
 
     def listo(self, quien) -> None:
         with self._cerrojo:
@@ -338,6 +343,7 @@ class Reproductor(Flujo):
         self.espera_hasta: datetime | None = None  # próxima grabación, si está en ESPERANDO
         self._resincros = 0
         self._mostrado = False
+        self._atrasado = False  # va por detrás del reloj: se saltan imágenes hasta la próxima clave
 
     def run(self) -> None:
         try:
@@ -357,8 +363,8 @@ class Reproductor(Flujo):
                 if not self._esperar_tramo():
                     break
                 ahora = self.sincro.ahora()
-                if ahora is not None and ahora + ADELANTO > self.posicion:
-                    self.posicion = ahora + ADELANTO
+                if ahora is not None and ahora + self.sincro.adelanto > self.posicion:
+                    self.posicion = ahora + self.sincro.adelanto
                     if self.posicion >= self._tramo.fin:
                         continue
             partida = self.posicion = max(self.posicion, self._tramo.inicio)
@@ -415,20 +421,22 @@ class Reproductor(Flujo):
     def _esperar_tramo(self) -> bool:
         """Sin conexión mientras el reloj común no llegue a la próxima grabación."""
         s, inicio = self.sincro, self._tramo.inicio
-        if inicio - (s.ahora() or s.momento) <= ADELANTO:
+        if inicio - (s.ahora() or s.momento) <= s.adelanto:
             return True
         self.estado, self.espera_hasta = ESPERANDO, inicio
         s.listo(self)
         while not self._fin.wait(0.1):
             ahora = s.ahora()
-            if ahora is not None and inicio - ahora <= ADELANTO:
+            if ahora is not None and inicio - ahora <= s.adelanto:
                 break
         self.espera_hasta = None
         return not self._fin.is_set()
 
     def _conectar(self):
         self.estado = CONECTANDO
-        self._mostrado = False
+        self._mostrado = self._atrasado = False
+        v = self.sincro.velocidad if self.sincro else 1
+        self.fuente.cabeceras = f"Scale: {v:.1f}" if v != 1 else ""
         self.fuente.urls = [self._url(self.posicion, self._tramo.fin)]
         return super()._conectar()
 
@@ -438,6 +446,10 @@ class Reproductor(Flujo):
         for paquete in cont.demux(video):
             if paquete.size == 0:
                 return
+            if self._atrasado and not paquete.is_keyframe:
+                # Sin tiempo para decodificarlo todo (p. ej. x8 con varias cámaras).
+                yield
+                continue
             try:
                 frames = paquete.decode()
                 errores = 0
@@ -486,10 +498,12 @@ class Reproductor(Flujo):
             ahora = s.ahora()
             if ahora is not None and ahora >= self.posicion:
                 break
-            falta = 0.05 if ahora is None else (self.posicion - ahora).total_seconds()
+            falta = 0.05 if ahora is None else (self.posicion - ahora).total_seconds() / s.velocidad
             if self._fin.wait(min(max(falta, 0.002), 0.1)):
                 return True
-        if (ahora - self.posicion).total_seconds() > RETRASO_MAX and s.esperados > 1 and self._resincros < 3:
+        retraso = (ahora - self.posicion).total_seconds() / s.velocidad  # en segundos reales
+        self._atrasado = retraso > 0.3
+        if retraso > RETRASO_MAX and (s.esperados > 1 or s.velocidad > 1) and self._resincros < 3:
             # El NVR la envía tarde: se pide de nuevo un poco por delante del reloj.
             self._resincros += 1
             self.posicion = ahora
@@ -498,10 +512,14 @@ class Reproductor(Flujo):
 
 
 # ---------------------------------------------------------- exportación
+class _SinEscala(Exception):
+    pass
+
+
 class Exportador(_Hilo):
     """Guarda en MP4, sin recomprimir, lo grabado entre dos horas.
 
-    Va al ritmo al que envía el equipo. Los huecos sin grabación se omiten. El
+    Con `escala` se pide al equipo que envíe más rápido. Los huecos sin grabación se omiten. El
     archivo lleva un nombre provisional hasta que está completo; si se cancela,
     se borra, y si falla a medias se conserva lo recibido.
     """
@@ -509,8 +527,12 @@ class Exportador(_Hilo):
     inmediato = False
 
     def __init__(self, fuente: Fuente, acceso: Acceso, url: Callable[[datetime, datetime], str],
-                 tramos: list[Tramo], inicio: datetime, fin: datetime, carpeta: Path, nombre: str):
+                 tramos: list[Tramo], inicio: datetime, fin: datetime, carpeta: Path, nombre: str,
+                 escala: int = 1):
         super().__init__(fuente, acceso, "exportador")
+        self.escala = escala
+        self._escala_ok = False
+        self.fuente.lectura = 4.0  # al acabar, algunos equipos dejan de enviar sin cerrar
         self._url = url
         self._tramos = unir(tramos, inicio, fin)
         self._tramo: Tramo | None = None
@@ -565,9 +587,10 @@ class Exportador(_Hilo):
             if t is None:
                 break
             partida = self.posicion = max(self.posicion, t.inicio)
-            escrito, cont, fallo = self.segundos, None, None
+            escrito, cont, fallo, sin_escala = self.segundos, None, None, False
             try:
                 self.estado = CONECTANDO
+                self.fuente.cabeceras = f"Scale: {self.escala:.1f}" if self.escala > 1 else ""
                 self.fuente.urls = [self._url(partida, t.fin)]
                 cont = self._conectar()
                 for _ in self._procesar(cont):
@@ -575,6 +598,8 @@ class Exportador(_Hilo):
                         break
             except _Detenido:
                 break
+            except _SinEscala:
+                sin_escala = True
             except Exception as e:
                 fallo = clasificar(e)
             finally:
@@ -585,6 +610,9 @@ class Exportador(_Hilo):
                         pass
             if self._fin.is_set():
                 break
+            if sin_escala:  # a esa velocidad solo envía imágenes clave: se repite a la normal
+                self.escala, self.posicion = 1, partida
+                continue
             if fallo and fallo.tipo == "fatal":
                 return str(fallo)
             if fallo and fallo.tipo == "auth":
@@ -609,7 +637,7 @@ class Exportador(_Hilo):
         video = cont.streams.video[0]
         base = video.time_base
         ultimo, espera_clave = None, True
-        for p in cont.demux(video):
+        for p in self._comprobar_escala(cont.demux(video)):
             if p.size == 0:
                 return
             marca = p.dts if p.dts is not None else p.pts
@@ -645,6 +673,28 @@ class Exportador(_Hilo):
                 raise Fallo("fatal", "no se pudo escribir el archivo, ¿disco lleno?") from None
             self.estado = EN_VIVO
             yield
+
+    def _comprobar_escala(self, paquetes):
+        """Retiene los primeros paquetes hasta saber si llegan todas las imágenes.
+
+        Algún equipo podría acelerar enviando solo las imágenes clave: entonces
+        se repite a velocidad normal antes de escribir nada.
+        """
+        if self.escala == 1 or self._escala_ok:
+            yield from paquetes
+            return
+        retenidos = []
+        for p in paquetes:
+            retenidos.append(p)
+            if p.size == 0:
+                break
+            if not p.is_keyframe:
+                self._escala_ok = True
+                break
+            if len(retenidos) >= 3:
+                raise _SinEscala
+        yield from retenidos
+        yield from paquetes
 
     def _preparar_archivo(self, video) -> None:
         """Sigue en el mismo archivo salvo que la cámara cambiara de formato."""

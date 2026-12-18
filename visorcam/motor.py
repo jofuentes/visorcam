@@ -51,6 +51,8 @@ class Fuente:
     transporte: str = "tcp"
     gpu: bool = False
     hilos: int = 1
+    cabeceras: str = ""  # RTSP extra, p. ej. «Scale: 4.0» para reproducir más rápido
+    lectura: float | None = None  # segundos sin datos que se toleran; None: ESPERA_LECTURA
 
 
 class Fallo(Exception):
@@ -89,7 +91,8 @@ def _hwaccel():
     return HWAccel(device_type=tipo, allow_software_fallback=True)
 
 
-def abrir(url: str, transporte: str = "tcp", gpu: bool = False, inmediato: bool = True):
+def abrir(url: str, transporte: str = "tcp", gpu: bool = False, inmediato: bool = True,
+          cabeceras: str = "", lectura: float | None = None):
     opciones = {
         "rtsp_transport": transporte,
         "allowed_media_types": "video",
@@ -99,6 +102,9 @@ def abrir(url: str, transporte: str = "tcp", gpu: bool = False, inmediato: bool 
     }
     if inmediato:
         opciones["fflags"] = "nobuffer"
+    if cabeceras:
+        # FFmpeg no permite añadir cabeceras RTSP; las del agente se envían en cada petición.
+        opciones["user_agent"] = "VisorCam\r\n" + cabeceras
     extra = {}
     if gpu:
         try:
@@ -106,11 +112,11 @@ def abrir(url: str, transporte: str = "tcp", gpu: bool = False, inmediato: bool 
         except Exception:
             pass
     try:
-        cont = av.open(url, options=opciones, timeout=(ESPERA_APERTURA, ESPERA_LECTURA), **extra)
+        cont = av.open(url, options=opciones, timeout=(ESPERA_APERTURA, lectura or ESPERA_LECTURA), **extra)
     except Exception as e:
         # Se repite sin GPU solo si el problema no es de red ni de acceso.
         if extra and clasificar(e).tipo == "datos":
-            return abrir(url, transporte, False, inmediato)
+            return abrir(url, transporte, False, inmediato, cabeceras, lectura)
         raise
     if not cont.streams.video:
         cont.close()
@@ -182,7 +188,7 @@ class _Hilo(threading.Thread):
         f = self.fuente
         url = f.urls[self.indice_url]
         if a.verificado:
-            return abrir(url, f.transporte, f.gpu, self.inmediato)
+            return abrir(url, f.transporte, f.gpu, self.inmediato, f.cabeceras, f.lectura)
         while not a.turno.acquire(timeout=0.2):
             if self._fin.is_set():
                 raise _Detenido
@@ -196,7 +202,7 @@ class _Hilo(threading.Thread):
             # Otro stream pudo validar el acceso mientras este esperaba su turno.
             if not a.verificado:
                 try:
-                    cont = abrir(url, f.transporte, f.gpu, self.inmediato)
+                    cont = abrir(url, f.transporte, f.gpu, self.inmediato, f.cabeceras, f.lectura)
                 except Exception as e:
                     fallo = clasificar(e)
                     if fallo.tipo == "auth":
@@ -211,7 +217,7 @@ class _Hilo(threading.Thread):
         finally:
             a.turno.release()
         # Ya sin el turno: el resto del mosaico abre a la vez, no en fila.
-        return abrir(url, f.transporte, f.gpu, self.inmediato)
+        return abrir(url, f.transporte, f.gpu, self.inmediato, f.cabeceras, f.lectura)
 
     def _procesar(self, cont):
         raise NotImplementedError

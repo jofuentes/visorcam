@@ -18,6 +18,7 @@ class ServidorWeb(ThreadingHTTPServer):
 
     def __init__(self, usuario="admin", clave="cl@ve:1/ñ", archivos=(), pagina=40, estado=None):
         self.usuario, self.clave, self.archivos = usuario, clave, list(archivos)
+        self.alarmas: list[tuple[datetime, str]] = []  # (hora, «motionStart/3»)
         self.pagina, self.estado = pagina, estado
         self.rechazos, self.peticiones, self.buscadores = 0, [], {}
         super().__init__(("127.0.0.1", 0), _Peticion)
@@ -69,10 +70,7 @@ class _Peticion(BaseHTTPRequestHandler):
         elif self.path == "/ISAPI/ContentMgmt/search":
             self.hikvision(ET.fromstring(cuerpo))
         elif self.path == "/ISAPI/ContentMgmt/logSearch":
-            self.responder("<CMSearchResult><responseStatusStrg>OK</responseStatusStrg><matchList>"
-                           "<searchMatchItem><logDescriptor><metaId>log.std-cgi.com/Alarm/x/3</metaId>"
-                           "<StartDateTime>2026-12-17T20:00:00Z</StartDateTime><ipAddress>10.1.2.3</ipAddress>"
-                           "<userName>admin</userName></logDescriptor></searchMatchItem></matchList></CMSearchResult>")
+            self.registro(ET.fromstring(cuerpo))
         elif self.path == "/ISAPI/System/time":
             self.responder(f"<Time xmlns='x'><localTime>{datetime.now():%Y-%m-%dT%H:%M:%S}-07:00</localTime></Time>")
         elif self.path == "/ISAPI/System/deviceInfo":
@@ -100,6 +98,18 @@ class _Peticion(BaseHTTPRequestHandler):
                         "</timeSpan></searchMatchItem>" for _, a, b in parte)
         self.responder('<?xml version="1.0"?><CMSearchResult xmlns="http://www.hikvision.com/ver20/XMLSchema">'
                        f"<responseStatusStrg>{estado}</responseStatusStrg><matchList>{items}</matchList></CMSearchResult>")
+
+    def registro(self, x):
+        ini, fin = (datetime.strptime(x.findtext(f".//{t}"), F) for t in ("startTime", "endTime"))
+        todas = sorted(a for a in self.server.alarmas if ini <= a[0] < fin)
+        pos = int(x.findtext("searchResultPostion"))
+        parte = todas[pos : pos + 40]
+        estado = "NO MATCHES" if not todas else "MORE" if pos + len(parte) < len(todas) else "OK"
+        items = "".join(f"<searchMatchItem><logDescriptor><metaId>log.hikvision.com/Alarm/{m}</metaId>"
+                        f"<StartDateTime>{t:{F}}</StartDateTime><ipAddress>10.1.2.3</ipAddress>"
+                        "<userName>admin</userName></logDescriptor></searchMatchItem>" for t, m in parte)
+        self.responder(f"<CMSearchResult><responseStatusStrg>{estado}</responseStatusStrg>"
+                       f"<matchList>{items}</matchList></CMSearchResult>")
 
     def dahua(self, q):
         b, f = self.server.buscadores, "%Y-%m-%d %H:%M:%S"

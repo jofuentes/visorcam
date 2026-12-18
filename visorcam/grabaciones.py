@@ -43,6 +43,8 @@ ADELANTO = timedelta(seconds=6)
 RETRASO_MAX = 1.5  # segundos que una cámara puede ir por detrás del reloj común
 ESPERA_SINCRO = 6.0  # no se espera más a la cámara más lenta para arrancar
 VELOCIDADES = (1, 2, 4, 8)
+MARGEN_MOVIMIENTO = timedelta(seconds=5)  # antes y después de cada detección
+MOVIMIENTO_SIN_FIN = timedelta(seconds=30)  # si el registro no dice cuándo acabó
 ESCALA_EXPORTAR = 4  # Hikvision envía así unas 4 veces más rápido, sin perder imágenes
 
 
@@ -271,6 +273,70 @@ def _buscar_dahua(web: Web, canal: int, desde: datetime, hasta: datetime, evento
             except Fallo:
                 pass
     return tramos
+
+
+# ----------------------------------------------------------- movimiento
+def movimiento_dia(web: Web, canales: list[int], dia: date) -> dict[int, list[Tramo]]:
+    """Momentos con movimiento de cada canal ese día, con un margen a cada lado.
+
+    Hikvision lo anota en su registro de alarmas aunque grabe de forma continua.
+    En Dahua se buscan los archivos marcados como movimiento (sin probar con un equipo real).
+    """
+    desde = datetime(dia.year, dia.month, dia.day)
+    hasta = desde + timedelta(days=1)
+    if web.disp.marca == "dahua":
+        return {c: unir(buscar(web, c, desde, hasta - timedelta(seconds=1), "VideoMotion"), desde, hasta)
+                for c in canales}
+    eventos = _registro_hikvision(web, desde - MOVIMIENTO_SIN_FIN, hasta)
+    return {c: t for c, t in intervalos(eventos, desde, hasta).items() if c in canales}
+
+
+def intervalos(eventos: list[tuple[datetime, str, int]], desde: datetime, hasta: datetime) -> dict[int, list[Tramo]]:
+    """Empareja inicios y finales de movimiento por canal."""
+    abiertos: dict[int, datetime] = {}
+    salida: dict[int, list[Tramo]] = {}
+    for momento, tipo, canal in sorted(eventos):
+        lista = salida.setdefault(canal, [])
+        if tipo == "inicio":
+            abiertos.setdefault(canal, momento)
+        elif canal in abiertos:
+            lista.append(Tramo(abiertos.pop(canal), momento))
+        else:  # empezó antes de lo consultado
+            lista.append(Tramo(momento - MOVIMIENTO_SIN_FIN, momento))
+    for canal, inicio in abiertos.items():
+        salida[canal].append(Tramo(inicio, inicio + MOVIMIENTO_SIN_FIN))
+    m = MARGEN_MOVIMIENTO
+    return {c: unir([Tramo(t.inicio - m, t.fin + m) for t in lista], desde, hasta) for c, lista in salida.items()}
+
+
+def recortar(tramos: list[Tramo], grabado: list[Tramo]) -> list[Tramo]:
+    """Lo de `tramos` que además está grabado."""
+    return unir([Tramo(max(a.inicio, b.inicio), min(a.fin, b.fin))
+                 for a in tramos for b in grabado if a.inicio < b.fin and b.inicio < a.fin],
+                datetime.min, datetime.max)
+
+
+def _registro_hikvision(web: Web, desde: datetime, hasta: datetime) -> list[tuple[datetime, str, int]]:
+    eventos, busqueda, vistos = [], str(uuid.uuid4()).upper(), 0
+    for _ in range(400):  # hasta 16 000 entradas: un día muy movido en 16 cámaras
+        r = leer_xml(web.pedir("POST", "/ISAPI/ContentMgmt/logSearch", (
+            '<?xml version="1.0" encoding="utf-8"?><CMSearchDescription>'
+            f"<searchID>{busqueda}</searchID><metaId>log.std-cgi.com/Alarm</metaId>"
+            f"<timeSpanList><timeSpan><startTime>{desde:%Y-%m-%dT%H:%M:%SZ}</startTime>"
+            f"<endTime>{hasta:%Y-%m-%dT%H:%M:%SZ}</endTime></timeSpan></timeSpanList>"
+            f"<maxResults>40</maxResults><searchResultPostion>{vistos}</searchResultPostion>"
+            "</CMSearchDescription>")))
+        hallados = r.findall(".//searchMatchItem")
+        for it in hallados:
+            # p. ej. «log.hikvision.com/Alarm/motionStart/13»
+            m = re.search(r"/motion(Start|Stop)/(\d+)\s*$", it.findtext(".//metaId") or "", re.I)
+            if m:
+                tipo = "inicio" if m[1].lower() == "start" else "fin"
+                eventos.append((leer_hora(it.findtext(".//StartDateTime")), tipo, int(m[2])))
+        vistos += len(hallados)
+        if not hallados or (r.findtext("responseStatusStrg") or "").strip().upper() != "MORE":
+            break
+    return eventos
 
 
 # --------------------------------------------------------- reproducción

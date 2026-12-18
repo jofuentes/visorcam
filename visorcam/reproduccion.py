@@ -10,13 +10,13 @@ from pathlib import Path
 from PySide6.QtCore import QDate, QPointF, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QImage, QKeySequence, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QComboBox, QDateEdit, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QProgressBar, QPushButton, QTimeEdit,
+    QCheckBox, QComboBox, QDateEdit, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu, QProgressBar, QPushButton, QTimeEdit,
     QVBoxLayout, QWidget,
 )
 
 from . import motor
 from .grabaciones import (
-    ESPERANDO, TERMINADO, VELOCIDADES, Reproductor, Sincronia, Tramo, Web, buscar_dia, tramo_desde, unir,
+    ESPERANDO, TERMINADO, VELOCIDADES, Reproductor, Sincronia, Tramo, Web, buscar_dia, movimiento_dia, recortar, tramo_desde, unir,
 )
 from .mosaico import ACENTO, FONDO, ROJO, TENUE, TEXTO
 from .nucleo import Nucleo
@@ -25,6 +25,7 @@ DIA = 86400.0
 GRABADO = QColor("#3f7f9e")
 MARCA = QColor("#f2c14e")
 OTRO_CARRIL = QColor("#2b566b")
+MOVIMIENTO = QColor("#e0704f")
 MAX_VISTAS = 4
 
 
@@ -42,6 +43,7 @@ class LineaTiempo(QWidget):
         super().__init__()
         self.carriles: list[list[tuple[float, float]]] = []  # uno por cámara
         self.carril = 0
+        self.movimiento: list[list[tuple[float, float]]] = []  # por carril
         self.cursor: float | None = None
         self.marcas: tuple[float | None, float | None] = (None, None)  # fragmento elegido
         self.desde, self.hasta = 0.0, DIA
@@ -52,8 +54,9 @@ class LineaTiempo(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Clic: ir a esa hora · Rueda: acercar o alejar")
 
-    def poner_tramos(self, carriles: list[list[tuple[float, float]]], elegido: int = 0) -> None:
-        self.carriles, self.carril = carriles, elegido
+    def poner_tramos(self, carriles: list[list[tuple[float, float]]], elegido: int = 0,
+                     movimiento: list[list[tuple[float, float]]] | None = None) -> None:
+        self.carriles, self.carril, self.movimiento = carriles, elegido, movimiento or []
         self.update()
 
     def poner_marcas(self, inicio: float | None, fin: float | None) -> None:
@@ -122,10 +125,12 @@ class LineaTiempo(QWidget):
         for i, tramos in enumerate(self.carriles):
             color = GRABADO if i == self.carril else OTRO_CARRIL
             y = barra.top() + i * alto
-            for a, b in tramos:
-                if b > self.desde and a < self.hasta:
-                    x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
-                    p.fillRect(QRectF(x0, y, max(1.0, x1 - x0), alto - (len(self.carriles) > 1)), color)
+            mov = self.movimiento[i] if i < len(self.movimiento) else []
+            for lista, c in ((tramos, color), (mov, MOVIMIENTO)):
+                for a, b in lista:
+                    if b > self.desde and a < self.hasta:
+                        x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
+                        p.fillRect(QRectF(x0, y, max(1.0, x1 - x0), alto - (len(self.carriles) > 1)), c)
         a, b = self.marcas
         if a is not None and b is not None and b > self.desde and a < self.hasta:
             x0, x1 = max(0.0, self._x(a)), min(float(self.width()), self._x(b))
@@ -224,6 +229,8 @@ class Vista:
     tramos: list[Tramo] = field(default_factory=list)
     rep: Reproductor | None = None
     busqueda: list | None = None  # la búsqueda en curso deja aquí su resultado
+    movimiento: list[Tramo] | None = None  # None: aún no se ha consultado
+    busca_mov: list | None = None
 
 
 class VentanaGrabaciones(QMainWindow):
@@ -242,6 +249,9 @@ class VentanaGrabaciones(QMainWindow):
         self.fin: datetime | None = None
         self.sincro: Sincronia | None = None
         self._seguir = False  # reanudar cuando acaben las búsquedas
+        # Registro de alarmas por equipo y día: se lee una vez para todas sus cámaras.
+        self._registros: dict[tuple[str, date], dict | Exception] = {}
+        self._cerrojo_registros = threading.Lock()
         # Agrupa pulsaciones seguidas: cada salto abre una sesión en el NVR.
         self._salto = QTimer(self, singleShot=True, interval=300, timeout=self._abrir)
         self._crear()
@@ -274,7 +284,7 @@ class VentanaGrabaciones(QMainWindow):
 
     @property
     def _busqueda(self) -> bool | None:
-        return True if any(v.busqueda is not None for v in self.vistas) else None
+        return True if any(v.busqueda is not None or v.busca_mov is not None for v in self.vistas) else None
 
     @property
     def reproduciendo(self) -> bool:
@@ -297,6 +307,11 @@ class VentanaGrabaciones(QMainWindow):
         arriba.addWidget(self.fecha)
         arriba.addWidget(self._boton("Día siguiente", lambda: self.fecha.setDate(self.fecha.date().addDays(1))))
         arriba.addWidget(self._boton("Actualizar", self.buscar, "Volver a consultar lo grabado"))
+        self.b_mov = QCheckBox("Solo movimiento (M)", focusPolicy=Qt.FocusPolicy.NoFocus, toolTip=(
+            "Reproduce solo los momentos en que el NVR detectó movimiento; en la línea de tiempo salen en naranja"))
+        self.b_mov.toggled.connect(self._alternar_movimiento)
+        arriba.addSpacing(12)
+        arriba.addWidget(self.b_mov)
         arriba.addStretch()
 
         self.cuadro = QWidget()
@@ -355,7 +370,7 @@ class VentanaGrabaciones(QMainWindow):
         for tecla, f in (("Space", self.alternar), ("Left", lambda: self.saltar(-10)),
                          ("Right", lambda: self.saltar(10)), ("Ctrl+P", self._capturar),
                          ("I", lambda: self.marcar("inicio")), ("F", lambda: self.marcar("fin")),
-                         ("[", lambda: self._paso_velocidad(-1)), ("]", lambda: self._paso_velocidad(1))):
+                         ("M", self.b_mov.toggle), ("[", lambda: self._paso_velocidad(-1)), ("]", lambda: self._paso_velocidad(1))):
             a = QAction(self, shortcut=QKeySequence(tecla))
             a.triggered.connect(f)
             self.addAction(a)
@@ -483,6 +498,8 @@ class VentanaGrabaciones(QMainWindow):
             self.buscar()
 
     def buscar(self) -> None:
+        with self._cerrojo_registros:
+            self._registros.clear()
         self._buscar(self.vistas)
 
     def _buscar(self, vistas: list[Vista]) -> None:
@@ -491,7 +508,7 @@ class VentanaGrabaciones(QMainWindow):
         if len(vistas) == len(self.vistas):
             self._parar()
         for v in vistas:
-            v.tramos = []
+            v.tramos, v.movimiento = [], None
             v.busqueda = resultado = []
             disp, canal = self.nucleo.config.camara(v.clave)
             web = Web(disp, self.nucleo.config.clave(disp.id), self.nucleo.acceso(disp))
@@ -504,7 +521,70 @@ class VentanaGrabaciones(QMainWindow):
 
             threading.Thread(target=trabajo, daemon=True).start()
             v.pantalla.mensaje("Buscando grabaciones…")
+        if self.b_mov.isChecked():
+            self._buscar_movimiento(vistas)
         self._unir()
+
+    # -- movimiento
+    def _efectivos(self, v: Vista) -> list[Tramo]:
+        """Lo que se reproduce de esa cámara: todo lo grabado o solo el movimiento."""
+        if not self.b_mov.isChecked():
+            return v.tramos
+        return recortar(v.movimiento, v.tramos) if v.movimiento else []
+
+    def _alternar_movimiento(self, _activo: bool) -> None:
+        hora, seguir = self._hora_actual(), self.reproduciendo
+        self._parar()
+        self.posicion = hora
+        self._seguir = self._seguir or seguir
+        if self.b_mov.isChecked():
+            self._buscar_movimiento([v for v in self.vistas if v.movimiento is None and v.busca_mov is None])
+        self._unir()
+        self._mensajes()
+        self._reanudar()
+
+    def _buscar_movimiento(self, vistas: list[Vista]) -> None:
+        for v in vistas:
+            v.busca_mov = resultado = []
+            disp, canal = self.nucleo.config.camara(v.clave)
+            web = Web(disp, self.nucleo.config.clave(disp.id), self.nucleo.acceso(disp))
+
+            def trabajo(web=web, canal=canal, dia=self.dia, resultado=resultado):
+                r = self._registro(web, dia)
+                resultado.append(r if isinstance(r, motor.Fallo) else r.get(canal, []))
+
+            threading.Thread(target=trabajo, daemon=True).start()
+        if vistas:
+            self._avisar("Leyendo el registro de movimiento del NVR…")
+
+    def _registro(self, web: Web, dia: date):
+        """En un hilo de búsqueda. Las cámaras de un mismo equipo comparten la consulta."""
+        with self._cerrojo_registros:
+            k = (web.disp.id, dia)
+            if k not in self._registros:
+                try:
+                    self._registros[k] = movimiento_dia(web, list(range(1, web.disp.canales + 1)), dia)
+                except Exception as e:
+                    self._registros[k] = motor.clasificar(e)
+            return self._registros[k]
+
+    def _mensajes(self) -> None:
+        """Lo que dice cada recuadro en pausa."""
+        for v in self.vistas:
+            if v.busqueda is not None or v.rep or not v.tramos:
+                continue
+            if self.b_mov.isChecked() and v.busca_mov is not None:
+                v.pantalla.mensaje("Buscando movimiento…")
+            elif self.b_mov.isChecked() and not self._efectivos(v):
+                v.pantalla.mensaje("Sin movimiento registrado en este día")
+            else:
+                v.pantalla.mensaje("En pausa" if self.posicion else "Elige una hora en la línea de tiempo")
+
+    def _reanudar(self) -> None:
+        if self._seguir and self._busqueda is None:
+            self._seguir = False
+            if self.posicion and tramo_desde(self.todos, self.posicion):
+                self.ir_a(self.posicion)
 
     def _recoger_busquedas(self) -> None:
         for v in self.vistas:
@@ -517,24 +597,38 @@ class VentanaGrabaciones(QMainWindow):
                 v.pantalla.mensaje("No hay grabaciones de esta cámara en ese día")
             else:
                 v.tramos = r
-                v.pantalla.mensaje("En pausa" if self.posicion else "Elige una hora en la línea de tiempo")
             self._unir()
-        if self._seguir and self._busqueda is None:
-            self._seguir = False
-            if self.posicion and tramo_desde(self.todos, self.posicion):
-                self.ir_a(self.posicion)
+            self._mensajes()
+        for v in self.vistas:
+            if not v.busca_mov:
+                continue
+            r, v.busca_mov = v.busca_mov[0], None
+            if isinstance(r, motor.Fallo):
+                v.movimiento = []
+                nombre = self.nucleo.config.nombre_camara(v.clave)
+                self._avisar(f"{nombre}: no se pudo leer el movimiento ({r})")
+            else:
+                v.movimiento = r
+            self._unir()
+            self._mensajes()
+        self._reanudar()
 
     def _unir(self) -> None:
         base = self._medianoche()
-        self.todos = unir([t for v in self.vistas for t in v.tramos], base, base + timedelta(days=1))
+        self.todos = unir([t for v in self.vistas for t in self._efectivos(v)], base, base + timedelta(days=1))
         self._mostrar_tramos()
         self._botones()
 
     def _mostrar_tramos(self) -> None:
         base = self._medianoche()
-        self.linea.poner_tramos(
-            [[((t.inicio - base).total_seconds(), (t.fin - base).total_seconds()) for t in v.tramos]
-             for v in self.vistas], self.vistas.index(self.sel) if self.sel in self.vistas else 0)
+
+        def segundos(tramos):
+            return [((t.inicio - base).total_seconds(), (t.fin - base).total_seconds()) for t in tramos]
+
+        mov = self.b_mov.isChecked()
+        self.linea.poner_tramos([segundos(v.tramos) for v in self.vistas],
+                                self.vistas.index(self.sel) if self.sel in self.vistas else 0,
+                                [segundos(self._efectivos(v)) if mov else [] for v in self.vistas])
 
     # -- reproducción
     def _parar(self) -> None:
@@ -555,32 +649,32 @@ class VentanaGrabaciones(QMainWindow):
         momento = min(max(momento, base), base + timedelta(seconds=DIA - 1))
         tramo = tramo_desde(self.todos, momento)
         if tramo is None:
-            self._avisar("No hay nada grabado después de esa hora")
+            self._avisar("No hay movimiento después de esa hora" if self.b_mov.isChecked()
+                         else "No hay nada grabado después de esa hora")
             # Cerca del final del último tramo, para no dejar la ventana sin nada que ver.
             momento = max(self.todos[-1].inicio, self.todos[-1].fin - timedelta(seconds=30))
         elif momento < tramo.inicio:
-            self._avisar(f"A esa hora no hay grabación: se salta a las {tramo.inicio:%H:%M:%S}")
+            que = "movimiento" if self.b_mov.isChecked() else "grabación"
+            self._avisar(f"A esa hora no hay {que}: se salta a las {tramo.inicio:%H:%M:%S}")
             momento = tramo.inicio
         self.posicion = momento
         for v in self.vistas:
-            if v.tramos:
+            if self._efectivos(v):
                 v.pantalla.mensaje("Cargando…")
         self._salto.start()
         self._botones()
 
     def _abrir(self) -> None:
-        con_video = [v for v in self.vistas if v.tramos]
+        con_video = [(v, t) for v in self.vistas if (t := self._efectivos(v))]
         self.sincro = Sincronia(self.posicion, len(con_video), self.velocidad.currentData())
-        for v in con_video:
-            v.rep = self.nucleo.crear_reproductor(v.clave, v.tramos, self.posicion, self.sincro)
+        for v, tramos in con_video:
+            v.rep = self.nucleo.crear_reproductor(v.clave, tramos, self.posicion, self.sincro)
         self._botones()
 
     def alternar(self) -> None:
         if self.reproduciendo:
             self._parar()
-            for v in self.vistas:
-                if v.tramos:
-                    v.pantalla.mensaje("En pausa")
+            self._mensajes()
             self._botones()
         elif self.todos:
             self.ir_a(self.posicion or self.todos[0].inicio)
@@ -721,8 +815,9 @@ class VentanaGrabaciones(QMainWindow):
             elif r.estado == motor.REINTENTANDO:
                 p.mensaje(f"{r.detalle}\nReintentando…")
             elif r.estado == ESPERANDO:
-                p.mensaje(f"Sin grabación a esta hora\nLa siguiente empieza a las {r.espera_hasta:%H:%M:%S}"
-                          if r.espera_hasta else "Sin grabación a esta hora")
+                que = "movimiento" if self.b_mov.isChecked() else "grabación"
+                p.mensaje(f"Sin {que} a esta hora\nEl siguiente tramo empieza a las {r.espera_hasta:%H:%M:%S}"
+                          if r.espera_hasta else f"Sin {que} a esta hora")
             elif r.estado in (motor.RECHAZADO, motor.DETENIDO, TERMINADO):
                 v.rep = None
                 fin = r.estado == TERMINADO

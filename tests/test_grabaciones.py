@@ -190,6 +190,7 @@ def test_informe(visor, tmp_path):
     ahora = datetime.now().replace(microsecond=0)
     visor.web.archivos = [(1, ahora - timedelta(hours=3), ahora), (1, ahora - timedelta(hours=2), ahora - timedelta(minutes=110), "movimiento")]
     visor.srv.acepta_scale = True
+    visor.web.alarmas = [(ahora - timedelta(minutes=5), "motionStart/3")]
     destino = tmp_path / "i.txt"
     import threading
     t = threading.Thread(target=probar_todos, args=(visor.nucleo.config, str(destino)))
@@ -199,7 +200,7 @@ def test_informe(visor, tmp_path):
     assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
     assert "Exportación de 20 s a x4: " in texto and "h264 1280x720" in texto
     assert "Búsqueda //recordType.meta.std-cgi.com/AllEvent: 1 archivos" in texto and "Velocidad (normal): " in texto
-    assert "Registro log.std-cgi.com/Alarm: 1 entradas" in texto and "metaId: log.std-cgi.com/Alarm/x/3 (1)" in texto
+    assert "Registro log.std-cgi.com/Alarm: 1 entradas" in texto and "metaId: log.hikvision.com/Alarm/motionStart/3 (1)" in texto
     assert re.search(r"Velocidad \(Scale 4\): [\d.]+ s de vídeo en [\d.]+ s \(x[34]", texto)
     for secreto in ("127.0.0.1", visor.srv.clave, "NVR", "admin"):
         assert secreto not in texto
@@ -414,3 +415,46 @@ def test_ventana_a_velocidad(visor):
     for x in g.vistas:
         assert abs((x.rep.posicion - g.sincro.ahora()).total_seconds()) < 1.5  # 0,4 s reales a x4
         assert x.rep._resincros == 0
+
+
+def test_intervalos_de_movimiento():
+    from visorcam.grabaciones import intervalos, recortar
+    ev = [(h(8, 0, 10), "inicio", 1), (h(8, 0, 20), "fin", 1), (h(8, 0, 26), "inicio", 1), (h(8, 0, 30), "fin", 1),
+          (h(0, 0, 10), "fin", 2), (h(23, 59, 50), "inicio", 2), (h(9), "inicio", 1), (h(9), "inicio", 1)]
+    r = intervalos(ev, h(0), h(0, dia=17))
+    # 5 s de margen: los dos primeros se juntan; el que no tiene fin dura 30 s.
+    assert r[1] == [Tramo(h(8, 0, 5), h(8, 0, 35)), Tramo(h(8, 59, 55), h(9, 0, 35))]
+    assert r[2] == [Tramo(h(0), h(0, 0, 15)), Tramo(h(23, 59, 45), h(0, dia=17))]
+    assert recortar(r[1], [Tramo(h(8, 0, 30), h(9))]) == [Tramo(h(8, 0, 30), h(8, 0, 35)), Tramo(h(8, 59, 55), h(9))]
+
+
+def test_solo_movimiento(visor):
+    v = visor
+    w = v.web
+    w.alarmas = [(h(8, 10), "motionStart/1"), (h(8, 10, 20), "motionStop/1"), (h(12, 30), "motionStart/1"),
+                 (h(12, 30, 10), "motionStop/1"), (h(8, 20), "motionStart/2"), (h(8, 20, 10), "motionStop/2")]
+    w.alarmas += [(h(14) + timedelta(seconds=i), "motionStart/7") for i in range(100)]  # otras cámaras: varias páginas
+    k1, k2 = v.nucleo.camaras(v.d.id)
+    v._ver_grabaciones(k1)
+    g = v.extras[0]
+    g.fecha.setDate(DIA)
+    assert hasta(lambda: g.tramos)
+    g.agregar(k2)
+    assert hasta(lambda: g._busqueda is None)
+    v.srv.acepta_scale = True
+    g.velocidad.setCurrentIndex(2)  # x4, para no esperar tanto
+    g.ir_a(h(8, 0, 30))
+    assert hasta(lambda: g.rep and g.rep.estado == EN_VIVO)
+    QTest.keyClick(g, Qt.Key.Key_M)  # sigue reproduciendo, ya solo con movimiento
+    assert g.b_mov.isChecked()
+    assert hasta(lambda: g._busqueda is None and g.sincro and g.vistas[0].rep)
+    consultas = sum(p == "/ISAPI/ContentMgmt/logSearch" for p in w.peticiones)
+    assert consultas == 3  # 106 entradas en páginas de 40, una sola vez para las dos cámaras
+    assert g.vistas[0].movimiento == [Tramo(h(8, 9, 55), h(8, 10, 25)), Tramo(h(12, 29, 55), h(12, 30, 15))]
+    assert g.linea.movimiento[1] == [((8 * 3600 + 20 * 60 - 5), (8 * 3600 + 20 * 60 + 15))]
+    assert h(8, 9, 55) <= g.posicion < h(8, 10, 5)  # saltó al primer movimiento
+    # Al acabar el de la cámara 1 salta al de la 2, y después al siguiente de la 1.
+    assert hasta(lambda: g.posicion > h(8, 20) and g.vistas[1].rep and g.vistas[1].rep.estado == EN_VIVO, 40)
+    assert hasta(lambda: g.posicion > h(12, 29, 55), 40)
+    g.b_mov.setChecked(False)
+    assert g.linea.movimiento == [[], []] and g.todos[0] == Tramo(h(8), h(9))

@@ -172,6 +172,20 @@ grabaciones…** sobre la cámara. Funciona con Hikvision y Dahua; las cámaras 
 A más velocidad, el NVR envía más datos por cámara. Si la red o el equipo no dan abasto, VisorCam
 muestra menos imágenes por segundo para no quedarse atrás.
 
+### Solo movimiento
+
+Marca **Solo movimiento** (tecla **M**) para ver solo los momentos en que el NVR detectó
+movimiento. En la línea de tiempo salen en naranja y la reproducción salta de uno al siguiente,
+con 5 segundos de margen a cada lado.
+
+- Los datos salen del registro de alarmas del NVR. La primera vez de cada día puede tardar unos
+  segundos.
+- La detección de movimiento debe estar activada en cada cámara del NVR (en Hikvision,
+  **Configuración › Evento › Detección de movimiento**). Si no lo está, la cámara dirá «Sin
+  movimiento registrado en este día».
+- Probado con un NVR Hikvision real. En Dahua se usan los archivos marcados como movimiento,
+  sin probar con un equipo real.
+
 ### Varias cámaras a la misma hora
 
 Pulsa **Añadir cámara** para ver hasta 4 a la vez, de uno o de varios NVR. Todas siguen el mismo

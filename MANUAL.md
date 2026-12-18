@@ -170,7 +170,8 @@ grabaciones…** sobre la cámara. Funciona con Hikvision y Dahua; las cámaras 
 4. El selector **×1** cambia la velocidad a ×2, ×4 u ×8; también con las teclas **[** y **]**.
 
 A más velocidad, el NVR envía más datos por cámara. Si la red o el equipo no dan abasto, VisorCam
-muestra menos imágenes por segundo para no quedarse atrás.
+muestra menos imágenes por segundo para no quedarse atrás. Los NVR Hikvision probados envían
+hasta unas 4 veces más rápido; en Dahua la velocidad rápida no se ha probado.
 
 ### Solo movimiento
 
@@ -183,8 +184,10 @@ con 5 segundos de margen a cada lado.
 - La detección de movimiento debe estar activada en cada cámara del NVR (en Hikvision,
   **Configuración › Evento › Detección de movimiento**). Si no lo está, la cámara dirá «Sin
   movimiento registrado en este día».
-- Probado con un NVR Hikvision real. En Dahua se usan los archivos marcados como movimiento,
-  sin probar con un equipo real.
+- Probado con un NVR Hikvision real (DS-7616NI-I2/16P). En Dahua se usan los archivos marcados
+  como movimiento, sin probar con un equipo real.
+- En zonas con gente casi todo el día, el movimiento es casi continuo: el filtro rinde más en
+  zonas tranquilas o de noche.
 
 ### Varias cámaras a la misma hora
 

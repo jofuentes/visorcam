@@ -214,7 +214,7 @@ puede tardar un par de minutos en aparecer; pulsa **Actualizar**. Cada reproducc
 sesión del NVR; al pausar se libera.
 
 Probado en Windows con los NVR Hikvision DS-7616NI-I2/16P y DS-7616NI-K2.
-La exportación se probó en Windows con un NVR Hikvision real; la vista de varias cámaras, solo con equipos simulados. Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
+La exportación se probó en Windows con un NVR Hikvision real; la vista de 4 cámaras sincronizadas, también con un NVR Hikvision real. Con Dahua solo se ha probado con un equipo simulado. En Linux y macOS aún no se ha probado.
 
 Para comprobar tus equipos guardados y obtener un informe sin direcciones ni contraseñas:
 

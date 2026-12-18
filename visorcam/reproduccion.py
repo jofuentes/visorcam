@@ -191,9 +191,11 @@ class Pantalla(QWidget):
         self._pintar(p)
         if self.titulo:
             ancho = min(p.fontMetrics().horizontalAdvance(self.titulo) + 16, self.width())
-            p.fillRect(QRectF(0, 0, ancho, 22), QColor(0, 0, 0, 160))
+            # Abajo: las cámaras suelen imprimir la fecha arriba a la izquierda.
+            y = self.height() - 22
+            p.fillRect(QRectF(0, y, ancho, 22), QColor(0, 0, 0, 160))
             p.setPen(TEXTO)
-            p.drawText(QRectF(8, 0, ancho - 8, 22), Qt.AlignmentFlag.AlignVCenter, self.titulo)
+            p.drawText(QRectF(8, y, ancho - 8, 22), Qt.AlignmentFlag.AlignVCenter, self.titulo)
         if self.marcada:
             p.setPen(QPen(ACENTO, 2))
             p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))

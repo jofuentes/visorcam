@@ -176,10 +176,11 @@ def buscar_dia(web: Web, canal: int, dia: date) -> list[Tramo]:
     return unir(buscar(web, canal, desde, hasta - timedelta(seconds=1)), desde, hasta)
 
 
-def buscar(web: Web, canal: int, desde: datetime, hasta: datetime) -> list[Tramo]:
+def buscar(web: Web, canal: int, desde: datetime, hasta: datetime, evento: str = "") -> list[Tramo]:
+    """Archivos grabados. Con `evento` («VideoMotion» o «AllEvent»), solo los de eventos."""
     if web.disp.marca == "dahua":
-        return _buscar_dahua(web, canal, desde, hasta)
-    return _buscar_hikvision(web, canal, desde, hasta)
+        return _buscar_dahua(web, canal, desde, hasta, evento)
+    return _buscar_hikvision(web, canal, desde, hasta, evento)
 
 
 def leer_xml(texto: str) -> ET.Element:
@@ -204,7 +205,7 @@ def leer_hora(texto: str) -> datetime:
         raise Fallo("datos", "El equipo respondió una hora que no se entiende") from None
 
 
-def _buscar_hikvision(web: Web, canal: int, desde: datetime, hasta: datetime) -> list[Tramo]:
+def _buscar_hikvision(web: Web, canal: int, desde: datetime, hasta: datetime, evento: str = "") -> list[Tramo]:
     tramos: list[Tramo] = []
     busqueda, vistos = str(uuid.uuid4()).upper(), 0
     for _ in range(100):
@@ -214,7 +215,8 @@ def _buscar_hikvision(web: Web, canal: int, desde: datetime, hasta: datetime) ->
             f"<timeSpanList><timeSpan><startTime>{desde:%Y-%m-%dT%H:%M:%SZ}</startTime>"
             f"<endTime>{hasta:%Y-%m-%dT%H:%M:%SZ}</endTime></timeSpan></timeSpanList>"
             f"<maxResults>40</maxResults><searchResultPostion>{vistos}</searchResultPostion>"
-            "<metadataList><metadataDescriptor>//recordType.meta.std-cgi.com</metadataDescriptor>"
+            "<metadataList><metadataDescriptor>//recordType.meta.std-cgi.com"
+            f"{'/' + evento if evento else ''}</metadataDescriptor>"
             "</metadataList></CMSearchDescription>")))
         hallados = r.findall(".//searchMatchItem")
         for it in hallados:
@@ -225,7 +227,7 @@ def _buscar_hikvision(web: Web, canal: int, desde: datetime, hasta: datetime) ->
     return tramos
 
 
-def _buscar_dahua(web: Web, canal: int, desde: datetime, hasta: datetime) -> list[Tramo]:
+def _buscar_dahua(web: Web, canal: int, desde: datetime, hasta: datetime, evento: str = "") -> list[Tramo]:
     def cgi(accion: str, **p) -> str:
         consulta = urlencode({"action": accion, **p}).replace("+", "%20")
         return web.pedir("GET", f"/cgi-bin/mediaFileFind.cgi?{consulta}")
@@ -234,13 +236,16 @@ def _buscar_dahua(web: Web, canal: int, desde: datetime, hasta: datetime) -> lis
     if not m:
         raise Fallo("datos", "El equipo no permite buscar grabaciones")
     buscador, tramos = m[1], []
+    filtro = {"condition.Flags[0]": "Event"} if evento else {}
+    if evento == "VideoMotion":
+        filtro["condition.Events[0]"] = "VideoMotion"
     try:
         try:
             cgi("findFile", object=buscador, **{
                 "condition.Channel": canal,
                 "condition.StartTime": f"{desde:%Y-%m-%d %H:%M:%S}",
                 "condition.EndTime": f"{hasta:%Y-%m-%d %H:%M:%S}",
-                "condition.Types[0]": "dav"})
+                "condition.Types[0]": "dav", **filtro})
         except Fallo as e:
             if e.tipo == "http400":  # así responde cuando no hay archivos
                 return []

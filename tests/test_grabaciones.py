@@ -1,3 +1,4 @@
+import re
 import time
 from datetime import date, datetime, timedelta
 
@@ -187,15 +188,18 @@ def test_linea_tiempo_zoom(visor):
 
 def test_informe(visor, tmp_path):
     ahora = datetime.now().replace(microsecond=0)
-    visor.web.archivos = [(1, ahora - timedelta(hours=3), ahora)]
+    visor.web.archivos = [(1, ahora - timedelta(hours=3), ahora), (1, ahora - timedelta(hours=2), ahora - timedelta(minutes=110), "movimiento")]
+    visor.srv.acepta_scale = True
     destino = tmp_path / "i.txt"
     import threading
     t = threading.Thread(target=probar_todos, args=(visor.nucleo.config, str(destino)))
     t.start()
-    assert hasta(lambda: not t.is_alive(), 40)
+    assert hasta(lambda: not t.is_alive(), 120)
     texto = destino.read_text("utf-8")
     assert "Modelo: SIM" in texto and "1280x720" in texto and "ERROR" not in texto
     assert "Exportación de 20 s: " in texto and "h264 1280x720" in texto
+    assert "eventos VideoMotion: 1 archivos, 10 min" in texto and "Velocidad (normal): " in texto
+    assert re.search(r"Velocidad \(Scale 4\): [\d.]+ s de vídeo en [\d.]+ s \(x[34]", texto)
     for secreto in ("127.0.0.1", visor.srv.clave, "NVR", "admin"):
         assert secreto not in texto
 

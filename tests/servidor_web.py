@@ -79,12 +79,15 @@ class _Peticion(BaseHTTPRequestHandler):
         else:
             self.responder("", 404)
 
-    def en_rango(self, canal, ini, fin):
-        return [a for a in self.server.archivos if a[0] == canal and a[2] > ini and a[1] < fin]
+    def en_rango(self, canal, ini, fin, eventos=False):
+        """Archivos (canal, inicio, fin[, "movimiento"]) del intervalo, sin la marca."""
+        return [a[:3] for a in self.server.archivos
+                if a[0] == canal and a[2] > ini and a[1] < fin and (not eventos or a[3:] == ("movimiento",))]
 
     def hikvision(self, x):
         ini, fin = (datetime.strptime(x.findtext(f".//{t}"), F) for t in ("startTime", "endTime"))
-        todos = self.en_rango(int(x.findtext(".//trackID")) // 100, ini, fin)
+        eventos = x.findtext(".//metadataDescriptor").endswith(("/VideoMotion", "/AllEvent"))
+        todos = self.en_rango(int(x.findtext(".//trackID")) // 100, ini, fin, eventos)
         pos = int(x.findtext("searchResultPostion"))
         parte = todos[pos : pos + self.server.pagina]
         estado = "NO MATCHES" if not todos else "MORE" if pos + len(parte) < len(todos) else "OK"
@@ -100,7 +103,7 @@ class _Peticion(BaseHTTPRequestHandler):
             self.responder("result=7\r\n")
         elif q["action"] == "findFile":
             ini, fin = (datetime.strptime(q[f"condition.{t}"], f) for t in ("StartTime", "EndTime"))
-            b["7"] = self.en_rango(int(q["condition.Channel"]), ini, fin)
+            b["7"] = self.en_rango(int(q["condition.Channel"]), ini, fin, q.get("condition.Flags[0]") == "Event")
             self.responder("OK\r\n" if b["7"] else "Error\r\n", 200 if b["7"] else 400)
         elif q["action"] == "findNextFile":
             n = int(q["count"])

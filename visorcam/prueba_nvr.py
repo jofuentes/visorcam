@@ -7,13 +7,14 @@ usuarios, contraseñas ni nombres de equipos.
 from __future__ import annotations
 
 import re
+import av
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
 from .grabaciones import Exportador, Reproductor, Web, buscar, buscar_dia, leer_hora, leer_xml, unir
 from .modelo import Config, Dispositivo
-from .motor import EN_VIVO, Acceso, Fuente, clasificar
+from .motor import EN_VIVO, Acceso, Fallo, Fuente, clasificar
 
 
 def probar_todos(config: Config, destino: str) -> int:
@@ -80,6 +81,9 @@ def _probar(d: Dispositivo, clave: str, anotar) -> None:
     rep.detener()
     rep.join(12)
 
+    _probar_eventos(web, canal, reloj, anotar)
+    _probar_velocidad(d, clave, canal, momento, anotar)
+
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as carpeta:
         t0 = time.monotonic()
         e = Exportador(Fuente([], d.transporte), acceso, lambda a, b: d.url_grabacion(canal, clave, a, b),
@@ -95,6 +99,55 @@ def _probar(d: Dispositivo, clave: str, anotar) -> None:
                    f"{', ' + e.detalle if e.detalle else ''}")
         else:
             anotar(f"Exportación: sin archivo. {e.detalle or 'el equipo no envió vídeo'}")
+
+
+def _probar_eventos(web: Web, canal: int, reloj: datetime, anotar) -> None:
+    """¿Distingue el equipo lo grabado por movimiento?"""
+    for evento in ("VideoMotion", "AllEvent"):
+        try:
+            crudos = buscar(web, canal, reloj - timedelta(days=1), reloj, evento)
+        except Fallo as e:
+            anotar(f"Búsqueda de eventos {evento}: {e}")
+            continue
+        minutos = sum((t.fin - t.inicio).total_seconds() for t in crudos) / 60
+        anotar(f"Búsqueda de eventos {evento}: {len(crudos)} archivos, {minutos:.0f} min")
+
+
+def _probar_velocidad(d: Dispositivo, clave: str, canal: int, momento: datetime, anotar) -> None:
+    """¿A qué ritmo envía el equipo si se lee sin frenar, y si se le pide más velocidad?"""
+    for nombre, cabeceras in (("normal", ""), ("Scale 4", "Scale: 4.0"), ("Rate-Control no", "Rate-Control: no"),
+                              ("Scale 4 y Rate-Control no", "Scale: 4.0\r\nRate-Control: no")):
+        time.sleep(1)
+        url = d.url_grabacion(canal, clave, momento, momento + timedelta(minutes=10))
+        opciones = {"rtsp_transport": d.transporte, "allowed_media_types": "video",
+                    "user_agent": "VisorCam" + (f"\r\n{cabeceras}" if cabeceras else "")}
+        cont = None
+        try:
+            t0 = time.monotonic()
+            cont = av.open(url, options=opciones, timeout=(10, 8))
+            v = cont.streams.video[0]
+            primera = marca = None
+            paquetes = claves = 0
+            for p in cont.demux(v):
+                if p.size == 0:
+                    break
+                m = p.dts if p.dts is not None else p.pts
+                if m is not None:
+                    primera = m if primera is None else primera
+                    marca = m
+                paquetes += 1
+                claves += p.is_keyframe
+                if time.monotonic() - t0 > 8:
+                    break
+            tardo = time.monotonic() - t0
+            video = float((marca - primera) * v.time_base) if marca is not None else 0.0
+            anotar(f"Velocidad ({nombre}): {video:.1f} s de vídeo en {tardo:.1f} s (x{video / tardo:.1f}), "
+                   f"{paquetes} imágenes, {claves} clave")
+        except Exception as e:
+            anotar(f"Velocidad ({nombre}): {clasificar(e)}")
+        finally:
+            if cont is not None:
+                cont.close()
 
 
 def _hora(web: Web) -> tuple[datetime, datetime | None]:
